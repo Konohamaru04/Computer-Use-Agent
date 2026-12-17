@@ -395,7 +395,7 @@ class AgentRunner:
             await self._emit({"type": "session_cancelled", "reason": "Cancelled by user."})
             return session
         except HTTPError as exc:
-            reason = f"Ollama request failed: {exc}"
+            reason = f"Planner request failed: {type(exc).__name__}. Check the provider connection and model."
             session = self.sessions.mark_status(session, "failed", summary=reason)
             await self._emit({"type": "session_failed", "reason": reason})
             return session

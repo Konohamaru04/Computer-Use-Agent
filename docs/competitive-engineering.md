@@ -76,3 +76,21 @@ Priorities: correct and safe input first; measurable speed second; feature bread
 - Optional lazy-loaded, cached local faster-whisper model; bounded microphone recording, no audio file, no network download at runtime, review before execution, cancellation discards results. A running CPU transcription can finish in the background after cancellation; it cannot start a desktop task.
 - Windows capture storage uses the user's local app-data directory and the Tauri asset scope is limited to that directory rather than a developer-specific drive.
 - Voice input is optional and click-to-record, not a global push-to-talk hook. Native microphone permissions, actual transcription quality and installed Tauri asset access are not verified by the offline tests. Saved prompts are not verified multi-action macros.
+
+## Phase 5: task benchmark and competitive validation
+
+`python -m scripts.benchmark_tasks --runs 5` runs ten deterministic scenarios through
+the actual agent loop. It measures status, expected input sequence, unexpected input,
+planner calls, encoded screenshot bytes, capture count, p50/p95 first feedback/action
+and total time. CI smoke-runs the suite. JSON reports support baseline comparisons.
+
+One actual 5-run-per-scenario offline sample: **50/50 cases passed; zero unexpected
+simulated inputs**. The local scroll and exact label scenarios each made zero model
+calls and generated zero planner image bytes. The text-route scenario made two
+scripted planner calls (one text-only, one vision verification); it sent one
+encoded image instead of two in the vision-only route. These are mocked
+transport/desktop measurements, not actual model accuracy or end-to-end latency.
+
+See [benchmarks/README.md](../benchmarks/README.md) and the local browser fixture for
+repeatable live testing against Freefall and other agents. The competitive
+claim remains unproven until the same models and hardware are tested interactively.

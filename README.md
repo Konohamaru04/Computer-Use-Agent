@@ -452,3 +452,14 @@ Optional offline voice input (CPU by default):
    Audio stays in memory and transcription uses the local model without implicit downloads.
 
 Microphone permission and drivers must work on the host. Global voice hotkeys are not yet implemented.
+
+### Benchmark the agent
+
+```powershell
+python -m scripts.benchmark_tasks --runs 10 --output agent-report.json
+python -m scripts.benchmark_efficiency --runs 20
+```
+
+The simulated suite measures task outcomes, unwanted simulated input, calls,
+image bytes and latency. For real desktop testing and a fair competitor comparison,
+see [the benchmark protocol and browser fixture](benchmarks/README.md).
