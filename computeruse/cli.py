@@ -40,7 +40,7 @@ def models(provider: str = typer.Option("ollama", "--provider")) -> None:
 
 @app.command("screenshot")
 def screenshot() -> None:
-    """Capture the current screen to screenshots/current.png."""
+    """Capture the current screen to the configured screenshot directory."""
 
     from computeruse.tools.screenshot import capture_screenshot
 

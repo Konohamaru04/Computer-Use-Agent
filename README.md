@@ -111,7 +111,7 @@ Derived loop overhead from the same timing log:
 ## Quick Start
 
 ```powershell
-cd E:\ComputerUse
+cd PATH_TO_YOUR_COMPUTERUSE_CLONE
 
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -346,8 +346,8 @@ These files are local runtime state and are ignored by Git:
 | Path | Purpose |
 | --- | --- |
 | `sessions/active_session.json` | Current active task state. |
-| `screenshots/current.png` | Latest manual/MCP raw screenshot. |
-| `screenshots/agent-current.png` | Latest agent-loop screenshot (rolling, not historical). |
+| `%LOCALAPPDATA%/ComputerUse/screenshots/current.png` | Latest manual/MCP raw screenshot. |
+| `%LOCALAPPDATA%/ComputerUse/screenshots/agent-current.png` | Latest agent-loop screenshot (rolling, not historical). |
 | `screenshots/agent-planner.png` or `agent-planner.jpg` | Latest adaptive agent planner image. |
 | `screenshots/planner.png` | Planner screenshot with rulers and element markers. |
 | `logs/debug_timing.jsonl` | Timing and resource metrics. |
@@ -433,3 +433,22 @@ Use a vision-capable model for ordinary tasks. Model-name vision hints are not a
 missing or ambiguous labels stop rather than guess. An optional `--decision-model MODEL_ID`
 or desktop text decision model can route a strictly named tab-navigation request without sending an image,
 then the normal vision loop verifies progress. All other tasks use vision; this option is off by default.
+
+### Companion tools
+
+The desktop's Quick tools panel provides one-click task templates, saved task prompts
+and setup checks. Saved tasks are stored in local desktop storage; loading a preset
+does not run it automatically. Windows screenshots now use
+`%LOCALAPPDATA%\ComputerUse\screenshots` regardless of the repository's clone location.
+
+Optional offline voice input (CPU by default):
+
+1. Run `pip install -e ".[voice]"` in the Python environment used by the worker.
+2. Download a compatible faster-whisper/CTranslate2 speech model into a local directory
+   (see https://github.com/SYSTRAN/faster-whisper). Set
+   `COMPUTERUSE_WHISPER_MODEL` to that directory and restart the desktop app.
+3. Use Check setup, then Record voice; Finish recording transcribes up to 30 seconds.
+   Review/edit the transcript before pressing Run. Cancel discards the recording or pending transcription.
+   Audio stays in memory and transcription uses the local model without implicit downloads.
+
+Microphone permission and drivers must work on the host. Global voice hotkeys are not yet implemented.

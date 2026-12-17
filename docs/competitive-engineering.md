@@ -69,3 +69,10 @@ Priorities: correct and safe input first; measurable speed second; feature bread
 - Provider protocol, streaming Ollama and OpenAI-compatible chat completions; no new SDK dependency. Local is default, remote endpoints need explicit environment consent and HTTPS. Provider model lists are advisory; manual model IDs are supported. The legacy timing field `ollama_ms` now measures planner transport/inference time for either provider.
 - Quoted exact UI-label clicks use zero model calls, require unique native identity, and fail closed on ambiguity. Optional text decision routing is intentionally limited to an explicitly named accessible tab on the first step; other actions, low confidence or errors fall back to vision. It does not skip the native action guard or subsequent verification.
 - Tests use mock HTTP streams and native-element fixtures; actual inference, third-party compatibility and interactive latency remain unmeasured. Arbitrary generated action batches and provider-specific token accounting are deferred until verification is reliable.
+
+## Phase 4: companion usability
+
+- Quick command templates, user-named saved task prompts, explicit load/edit/run flow and platform, capture-directory and optional voice dependency diagnostics.
+- Optional lazy-loaded, cached local faster-whisper model; bounded microphone recording, no audio file, no network download at runtime, review before execution, cancellation discards results. A running CPU transcription can finish in the background after cancellation; it cannot start a desktop task.
+- Windows capture storage uses the user's local app-data directory and the Tauri asset scope is limited to that directory rather than a developer-specific drive.
+- Voice input is optional and click-to-record, not a global push-to-talk hook. Native microphone permissions, actual transcription quality and installed Tauri asset access are not verified by the offline tests. Saved prompts are not verified multi-action macros.

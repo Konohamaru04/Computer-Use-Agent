@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import platform
 import sys
 from typing import Any
 
 from computeruse.agent.loop import AgentRunner, LoopControl
 from computeruse.agent.providers import create_planner, PlannerClient
 from computeruse.agent.session import SessionManager
-from computeruse.config import DEFAULT_MAX_STEPS, ensure_runtime_dirs
+from computeruse.config import DEFAULT_MAX_STEPS, SCREENSHOTS_DIR, ensure_runtime_dirs
+from computeruse.voice import MAX_SECONDS, VoiceRecorder, transcribe, voice_setup
 from computeruse.tools.screenshot import capture_screenshot
 
 
@@ -23,6 +26,12 @@ class Worker:
         self.control: LoopControl | None = None
         self.current_task: asyncio.Task[Any] | None = None
         self.models_task: asyncio.Task[None] | None = None
+        self.voice = VoiceRecorder()
+        self.voice_timer: asyncio.Task[None] | None = None
+        self.voice_task: asyncio.Task[None] | None = None
+        self.voice_discard = False
+        self.voice_finishing = False
+        self.voice_lock = asyncio.Lock()
 
     async def run(self) -> None:
         await self.emit({"type": "ready"})
@@ -30,6 +39,9 @@ class Worker:
             line = await asyncio.to_thread(sys.stdin.readline)
             if not line:
                 await self.stop_current_task()
+                await self.cancel_voice()
+                if self.voice_task:
+                    await asyncio.gather(self.voice_task, return_exceptions=True)
                 if self.current_task:
                     await asyncio.gather(self.current_task, return_exceptions=True)
                 if self.models_task:
@@ -58,6 +70,25 @@ class Worker:
                 self.models_task.cancel()
                 await asyncio.gather(self.models_task, return_exceptions=True)
             self.models_task = asyncio.create_task(self.emit_models(str(command.get("provider") or "ollama")))
+            return
+
+        if command_type == "diagnostics":
+            ready, message = voice_setup()
+            await self.emit({"type": "diagnostics", "checks": [
+                {"name": "Platform", "ok": platform.system() == "Windows", "message": platform.system() + " (native control targets Windows)"},
+                {"name": "Screenshot folder", "ok": SCREENSHOTS_DIR.is_dir() and os.access(SCREENSHOTS_DIR, os.W_OK), "message": str(SCREENSHOTS_DIR)},
+                {"name": "Offline voice", "ok": ready, "message": message},
+            ]})
+            return
+
+        if command_type == "voice_start":
+            await self.start_voice()
+            return
+        if command_type == "voice_stop":
+            await self.finish_voice()
+            return
+        if command_type == "voice_cancel":
+            await self.cancel_voice()
             return
 
         if command_type == "take_screenshot":
@@ -131,6 +162,9 @@ class Worker:
             await self.emit({"type": "error", "message": "a task is already running"})
             return
 
+        if self.voice_finishing or self.voice.stream is not None or (self.voice_task and not self.voice_task.done()):
+            await self.emit({"type": "session_failed", "reason": "Finish or cancel voice input before running a task."})
+            return
         task = str(command.get("task") or "").strip()
         model = str(command.get("model") or "").strip()
         if not task:
@@ -160,6 +194,75 @@ class Worker:
                 decision_model=str(command.get("decision_model") or "").strip(),
             )
         )
+
+    async def start_voice(self) -> None:
+        async with self.voice_lock:
+            await self._start_voice()
+
+    async def _start_voice(self) -> None:
+        if (self.current_task and not self.current_task.done()) or self.voice_finishing or self.voice.stream is not None or (self.voice_task and not self.voice_task.done()):
+            await self.emit({"type": "voice_status", "status": "idle", "message": "Voice input is already active or a task is running."})
+            return
+        try:
+            await asyncio.to_thread(self.voice.start)
+        except Exception as exc:
+            await self.emit({"type": "voice_status", "status": "idle", "message": str(exc)})
+            return
+        self.voice_discard = False
+        await self.emit({"type": "voice_status", "status": "recording", "message": "Recording locally (30-second limit)."})
+        async def expire() -> None:
+            await asyncio.sleep(MAX_SECONDS)
+            await self.finish_voice()
+        self.voice_timer = asyncio.create_task(expire())
+
+    async def finish_voice(self) -> None:
+        async with self.voice_lock:
+            await self._finish_voice()
+
+    async def _finish_voice(self) -> None:
+        if self.voice.stream is None or self.voice_finishing:
+            return
+        self.voice_finishing = True
+        if self.voice_timer and self.voice_timer is not asyncio.current_task():
+            self.voice_timer.cancel()
+        self.voice_timer = None
+        try:
+            audio = await asyncio.to_thread(self.voice.finish)
+        except Exception:
+            self.voice_finishing = False
+            await self.emit({"type": "voice_status", "status": "idle", "message": "Could not finish microphone recording."})
+            return
+        await self.emit({"type": "voice_status", "status": "transcribing", "message": "Transcribing locally…"})
+        async def process() -> None:
+            try:
+                result = "" if self.voice_discard else await asyncio.to_thread(transcribe, audio)
+                if not self.voice_discard:
+                    await self.emit({"type": "voice_text", "text": result})
+            except Exception:
+                await self.emit({"type": "voice_status", "status": "idle", "message": "Voice input cancelled." if self.voice_discard else "Offline transcription failed. Verify the model and dependencies."})
+                return
+            await self.emit({"type": "voice_status", "status": "idle", "message": "Voice input finished."})
+        self.voice_task = asyncio.create_task(process())
+        self.voice_finishing = False
+
+    async def cancel_voice(self) -> None:
+        async with self.voice_lock:
+            await self._cancel_voice()
+
+    async def _cancel_voice(self) -> None:
+        self.voice_discard = True
+        if self.voice_timer:
+            self.voice_timer.cancel()
+            self.voice_timer = None
+        if self.voice.stream is not None and not self.voice_finishing:
+            try:
+                await asyncio.to_thread(self.voice.cancel)
+            except Exception:
+                pass
+        if self.voice_finishing or (self.voice_task and not self.voice_task.done()):
+            await self.emit({"type": "voice_status", "status": "transcribing", "message": "Discarding transcription; waiting for local processing to finish."})
+        else:
+            await self.emit({"type": "voice_status", "status": "idle", "message": "Voice input cancelled."})
 
     def planner(self, provider: str) -> PlannerClient:
         if provider not in self.planners:

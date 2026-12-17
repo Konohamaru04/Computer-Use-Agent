@@ -124,6 +124,7 @@ export interface PlannerStreamEvent {
 export type PlannerProvider = "ollama" | "openai-compatible";
 
 export type WorkerCommand =
+  | { type: "diagnostics" | "voice_start" | "voice_stop" | "voice_cancel" }
   | { type: "list_models"; provider?: PlannerProvider }
   | {
       type: "start_task";
@@ -145,6 +146,9 @@ export type WorkerCommand =
   | { type: "get_history_session"; session_id: string };
 
 export type WorkerEvent =
+  | { type: "voice_status"; status: "idle" | "recording" | "transcribing"; message: string }
+  | { type: "voice_text"; text: string }
+  | { type: "diagnostics"; checks: { name: string; ok: boolean; message: string }[] }
   | { type: "ready" }
   | { type: "models"; provider: PlannerProvider; models: ModelInfo[] }
   | { type: "model_warning"; provider: PlannerProvider; message: string }

@@ -5,7 +5,10 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SESSIONS_DIR = PROJECT_ROOT / "sessions"
-SCREENSHOTS_DIR = PROJECT_ROOT / "screenshots"
+# Tauri allows only this dedicated Windows screenshot directory, independent of clone path.
+SCREENSHOTS_DIR = (Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+                   / "ComputerUse" / "screenshots" if os.name == "nt"
+                   else PROJECT_ROOT / "screenshots")
 LOGS_DIR = PROJECT_ROOT / "logs"
 DATA_DIR = PROJECT_ROOT / "data"
 ACTIVE_SESSION_PATH = SESSIONS_DIR / "active_session.json"

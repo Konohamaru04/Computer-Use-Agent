@@ -3,6 +3,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AlertTriangle } from "lucide-react";
+import { CompanionTools, type VoiceStatus, type Check } from "./components/CompanionTools";
 import { DebugTiming } from "./components/DebugTiming";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { ModelSelector } from "./components/ModelSelector";
@@ -55,6 +56,9 @@ export default function App() {
   const providerRef = useRef<PlannerProvider>("ollama");
   const [decisionModel, setDecisionModel] = useState("");
   const [task, setTask] = useState("");
+  const [voice, setVoice] = useState<VoiceStatus>("idle");
+  const [voiceMessage, setVoiceMessage] = useState("");
+  const [checks, setChecks] = useState<Check[]>([]);
   const [dryRun, setDryRun] = useState(false);
   const [windowOnly, setWindowOnly] = useState(false);
   const [confirmActions, setConfirmActions] = useState(false);
@@ -112,6 +116,20 @@ export default function App() {
   }, [screenshot, screenshotVersion]);
 
   function handleWorkerEvent(event: WorkerEvent) {
+    if (event.type === "voice_status") {
+      setVoice(event.status);
+      setVoiceMessage(event.message);
+      return;
+    }
+    if (event.type === "voice_text") {
+      if (event.text.trim()) setTask(current => current.trim() ? `${current.trim()}
+${event.text}` : event.text);
+      return;
+    }
+    if (event.type === "diagnostics") {
+      setChecks(event.checks);
+      return;
+    }
     if (event.type === "ready") {
       setStatus((current) => (current === "starting" ? "running" : current));
       broadcastWidget({ message: "Worker ready" });
@@ -401,7 +419,7 @@ export default function App() {
     send({ type: "stop" });
   }
 
-  const canRun = task.trim().length > 0 && Number.isInteger(maxSteps) && maxSteps >= 1 && maxSteps <= 200;
+  const canRun = voice === "idle" && task.trim().length > 0 && Number.isInteger(maxSteps) && maxSteps >= 1 && maxSteps <= 200;
 
   return (
     <main className="grid h-screen grid-cols-[340px_minmax(420px,1fr)_360px] gap-4 bg-[#ece9de] p-4 text-ink">
@@ -443,6 +461,11 @@ export default function App() {
           onDecisionModel={setDecisionModel}
           onRefresh={() => send({ type: "list_models", provider })}
         />
+        <CompanionTools task={task} setTask={setTask} busy={["starting", "running", "paused", "stopping"].includes(status)} voice={voice}
+          voiceMessage={voiceMessage} checks={checks} onVoice={(type) => {
+            if (type === "voice_start") setVoice("recording");
+            send({type});
+          }} onDiagnostics={() => send({type:"diagnostics"})} />
         <DebugTiming timings={timings} enabled={debugTiming} onToggle={setDebugTiming} />
       </aside>
 
