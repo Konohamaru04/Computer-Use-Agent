@@ -352,6 +352,12 @@ def _find_target_element(
     )
     best_score, best_element = scored[0]
     if best_score >= 55:
+        # Close competitors are not safe to resolve by incidental enumeration order.
+        if len(scored) > 1 and best_score - scored[1][0] < 12:
+            runner_up = scored[1][1]
+            return TargetMatch(None, best_score,
+                f"Ambiguous target '{query}': {best_element.id} and {runner_up.id}; "
+                "select the correct visible element ID or refine the query.")
         return TargetMatch(best_element, best_score, f"matched {best_element.id}")
 
     role_only = _role_only_input_match(query, candidates, role=role)
@@ -473,6 +479,7 @@ def _map_pointer_point(
                 f"the latest screenshot bounds {screenshot.width}x{screenshot.height}"
             ),
             0,
+            True,
         )
 
     mapped_x = screenshot.left + _scale_pixel(source_x, screenshot.width, screenshot.monitor_width)

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
-import { listen } from "@tauri-apps/api/event";
+import { emitTo, listen } from "@tauri-apps/api/event";
 import {
   getCurrentWindow,
   LogicalPosition,
@@ -72,7 +72,7 @@ function OverlayWidget() {
       ? `${Math.round(state.action.confidence * 100)}%`
       : "";
   const reasoning = formatReasoning(state.reasoning || state.action?.thought || "");
-  const phaseLabel = state.reasoningPhase === "repair" ? "Repair stream" : "LLM reasoning";
+  const phaseLabel = state.reasoningPhase === "repair" ? "Repairing response" : "Agent activity";
 
   return (
     <div
@@ -84,7 +84,17 @@ function OverlayWidget() {
       <div className="content">
         <div className="topline">
           <span className="brand">ComputerUse</span>
-          <span className="pill">{state.status}</span>
+          <div className="widgetActions" onMouseDown={(event) => event.stopPropagation()}>
+            <span className="pill">{state.status}</span>
+            {state.status === "running" || state.status === "paused" ? (
+              <>
+                <button type="button" onClick={() => emitTo("main", "computeruse-control", state.status === "paused" ? "resume" : "pause")}>
+                  {state.status === "paused" ? "Resume" : "Pause"}
+                </button>
+                <button type="button" className="stopButton" onClick={() => emitTo("main", "computeruse-control", "stop")}>Stop</button>
+              </>
+            ) : null}
+          </div>
         </div>
         <div className="stepLine">
           Step {state.stepIndex}/{state.maxSteps} - {action}

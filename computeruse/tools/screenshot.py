@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import time
+import io
+import tempfile
+from functools import lru_cache
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,42 +39,69 @@ class PlannerScreenshot:
     major_step: int
 
 
-def capture_screenshot(path: Path = CURRENT_SCREENSHOT_PATH, monitor_index: int = 1) -> ScreenshotResult:
+@dataclass(frozen=True)
+class CapturedFrame:
+    image: Image.Image
+    left: int
+    top: int
+    monitor_width: int
+    monitor_height: int
+    capture_ms: int
+
+    def save(self, path: Path) -> ScreenshotResult:
+        start = time.perf_counter()
+        _atomic_save(self.image, path, format="PNG", compress_level=2)
+        return ScreenshotResult(
+            path=path, width=self.image.width, height=self.image.height,
+            left=self.left, top=self.top, monitor_width=self.monitor_width,
+            monitor_height=self.monitor_height, capture_ms=self.capture_ms,
+            encode_ms=int((time.perf_counter() - start) * 1000),
+        )
+
+    def thumbnail(self) -> Image.Image:
+        # RGB preserves colour-only UI changes, unlike grayscale hashing.
+        return self.image.resize((128, 80), Image.Resampling.BOX)
+
+
+def _atomic_save(image: Image.Image, path: Path, **options: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=path.suffix, delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        image.save(temporary, **options)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def capture_frame(monitor_index: int = 1) -> CapturedFrame:
     ensure_process_dpi_awareness()
-    ensure_runtime_dirs()
-    capture_start = time.perf_counter()
+    start = time.perf_counter()
     import mss
 
     with cast(Any, mss.mss()) as sct:
         monitors = cast(list[dict[str, int]], sct.monitors)
-        if monitor_index >= len(monitors):
+        if monitor_index >= len(monitors) or monitor_index < 0:
             monitor_index = 1 if len(monitors) > 1 else 0
         monitor = monitors[monitor_index]
         shot = sct.grab(monitor)
-    capture_ms = int((time.perf_counter() - capture_start) * 1000)
+        image = Image.frombytes("RGB", shot.size, shot.rgb)
+    return CapturedFrame(image, int(monitor["left"]), int(monitor["top"]),
+                         int(monitor["width"]), int(monitor["height"]),
+                         int((time.perf_counter() - start) * 1000))
 
-    encode_start = time.perf_counter()
-    image = Image.frombytes("RGB", shot.size, shot.rgb)
-    image.save(path, format="PNG")
-    encode_ms = int((time.perf_counter() - encode_start) * 1000)
 
-    return ScreenshotResult(
-        path=path,
-        width=shot.width,
-        height=shot.height,
-        left=int(monitor["left"]),
-        top=int(monitor["top"]),
-        monitor_width=int(monitor["width"]),
-        monitor_height=int(monitor["height"]),
-        capture_ms=capture_ms,
-        encode_ms=encode_ms,
-    )
+def capture_screenshot(path: Path = CURRENT_SCREENSHOT_PATH, monitor_index: int = 1) -> ScreenshotResult:
+    ensure_runtime_dirs()
+    return capture_frame(monitor_index).save(path)
 
 
 def create_planner_screenshot(
     screenshot: ScreenshotResult,
     output_path: Path = PLANNER_SCREENSHOT_PATH,
     elements: Sequence[ScreenElement] | None = None,
+    *,
+    adaptive: bool = False,
 ) -> PlannerScreenshot:
     ensure_runtime_dirs()
     start = time.perf_counter()
@@ -143,13 +173,39 @@ def create_planner_screenshot(
     if elements:
         _draw_element_markers(draw, width, height, planner_size, elements)
 
-    image.convert("RGB").save(output_path, format="PNG")
+    rgb = image.convert("RGB")
+    if adaptive:
+        output_path = output_path.with_suffix(_preferred_extension(rgb))
+    if output_path.suffix.lower() in {".jpg", ".jpeg"}:
+        _atomic_save(rgb, output_path, format="JPEG", quality=88, subsampling=0)
+    else:
+        _atomic_save(rgb, output_path, format="PNG", compress_level=2)
+    if adaptive:
+        alternate = output_path.with_suffix(".png" if output_path.suffix == ".jpg" else ".jpg")
+        alternate.unlink(missing_ok=True)
     return PlannerScreenshot(
         path=output_path,
         grid_ms=int((time.perf_counter() - start) * 1000),
         minor_step=minor_step,
         major_step=major_step,
     )
+
+
+def _preferred_extension(image: Image.Image) -> str:
+    """Estimate codec size on native-pixel tiles; prefer lossless unless JPEG
+    has substantial estimated savings. Native sampling preserves UI text.
+    """
+    tile = min(128, image.width, image.height)
+    sheet = Image.new("RGB", (tile * 3, tile * 3))
+    for row in range(3):
+        for col in range(3):
+            x = (image.width - tile) * col // 2
+            y = (image.height - tile) * row // 2
+            sheet.paste(image.crop((x, y, x + tile, y + tile)), (col * tile, row * tile))
+    png, jpeg = io.BytesIO(), io.BytesIO()
+    sheet.save(png, format="PNG", compress_level=2)
+    sheet.save(jpeg, format="JPEG", quality=88, subsampling=0)
+    return ".jpg" if jpeg.tell() < png.tell() * 0.8 else ".png"
 
 
 def _grid_steps(width: int, height: int) -> tuple[int, int]:
@@ -161,6 +217,7 @@ def _grid_steps(width: int, height: int) -> tuple[int, int]:
     return 50, 100
 
 
+@lru_cache(maxsize=16)
 def _load_grid_font(width: int, height: int) -> PlannerFont:
     font_size = max(18, min(46, min(width, height) // 40))
     for font_path in GRID_FONT_CANDIDATES:
@@ -172,6 +229,7 @@ def _load_grid_font(width: int, height: int) -> PlannerFont:
         return ImageFont.load_default()
 
 
+@lru_cache(maxsize=16)
 def _load_element_font(width: int, height: int) -> PlannerFont:
     font_size = max(14, min(22, min(width, height) // 55))
     for font_path in GRID_FONT_CANDIDATES:

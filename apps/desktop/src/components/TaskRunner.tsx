@@ -33,6 +33,7 @@ export function TaskRunner({
   onScreenshot,
 }: Props) {
   const running = status === "running" || status === "starting";
+  const busy = running || status === "paused" || status === "stopping";
 
   return (
     <section className="rounded-lg border border-line bg-panel p-4 shadow-soft">
@@ -46,13 +47,22 @@ export function TaskRunner({
         className="h-32 w-full resize-none rounded-md border border-line bg-white p-3 outline-none focus:border-moss"
         placeholder="Open Chrome, go to YouTube, search for TWICE, and open the first video."
         value={task}
+        disabled={busy}
         onChange={(event) => setTask(event.target.value)}
+        onKeyDown={(event) => {
+          if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && canRun && !busy) {
+            event.preventDefault();
+            onRun();
+          }
+        }}
       />
+      <div className="mt-1 text-xs text-ink/65">Ctrl+Enter to run. Quick commands: scroll down, page up; in a browser: new tab, go back.</div>
       <div className="mt-3 grid grid-cols-2 gap-3">
         <label className="flex items-center gap-2 rounded-md border border-line bg-white px-3 py-2 text-sm">
           <input
             type="checkbox"
             checked={dryRun}
+            disabled={busy}
             onChange={(event) => setDryRun(event.target.checked)}
           />
           Dry run
@@ -65,6 +75,7 @@ export function TaskRunner({
             max={200}
             type="number"
             value={maxSteps}
+            disabled={busy}
             onChange={(event) => setMaxSteps(Number(event.target.value))}
           />
         </label>
@@ -73,7 +84,7 @@ export function TaskRunner({
         <button
           className="flex items-center justify-center gap-2 rounded-md bg-moss px-3 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
           type="button"
-          disabled={!canRun || running}
+          disabled={!canRun || busy}
           onClick={onRun}
         >
           <Play size={16} />

@@ -39,7 +39,7 @@ export function ModelSelector({ models, selectedModel, onChange, onRefresh }: Pr
       </select>
       <div className="mt-2 text-xs text-ink/65">
         {models.length === 0
-          ? "No models loaded yet."
+          ? "No models loaded. Explicit quick commands still work without Ollama."
           : `${models.filter((model) => model.vision).length} vision-ranked models found.`}
       </div>
     </section>

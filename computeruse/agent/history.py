@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 
@@ -138,10 +140,17 @@ class HistoryStore:
 
         return _detail_from_rows(session_row, step_rows)
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.path)
         connection.row_factory = sqlite3.Row
-        return connection
+        try:
+            with connection:
+                yield connection
+        finally:
+            # sqlite3's transaction context manager does not close the handle.
+            # Explicitly close it so Windows can release SQLite/WAL files.
+            connection.close()
 
     def _init_schema(self) -> None:
         with self._connect() as connection:

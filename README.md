@@ -10,6 +10,15 @@ ComputerUse is a local desktop-control agent for Ollama vision models. It captur
 
 It is built for the daily computer-use workflow: observe, plan, act, verify.
 
+## Faster, more responsive execution
+
+- **Local quick commands:** `scroll down`, `scroll up 4`, `page up`, and `page down` require no Ollama call. In a recognized browser, `new tab`, `go back`, `go forward`, `reload page`, and `open find bar` are also handled locally.
+- **Adaptive observation:** bounded screen settling, reuse of a recent verification frame, and content-aware PNG/JPEG encoding. Coordinates always remain in original screenshot pixels.
+- **Safer interaction:** ambiguous targets are refused, a focus change causes re-observation, and repeated actions without progress stop. Pause cancels inference and replans from a fresh screen; Stop cancels inference and waits for any in-flight OS input to finish.
+- **Desktop controls:** Ctrl+Enter to run; Pause, Resume and Stop directly in the status overlay. Dry run previews the first validated action without sending input.
+
+See [competitive engineering review and roadmap](docs/competitive-engineering.md) for the Freefall comparison, offline measurements, and remaining work. Run regression checks with `python -m unittest discover -s tests -v` and the codec benchmark with `python -m scripts.benchmark_efficiency`.
+
 ## Video Preview
 
 [![ComputerUse demo video preview](https://img.youtube.com/vi/C7STRik0pFs/maxresdefault.jpg)](https://youtu.be/C7STRik0pFs)
@@ -42,7 +51,7 @@ Natural-language task
 
 ## Execution History & Benchmarks
 
-The current local runtime history has been read from `data/computeruse.sqlite3` and `logs/debug_timing.jsonl`. These numbers are a real desktop-run snapshot from timing records dated `2026-07-05` UTC, not synthetic lab benchmarks.
+The historical baseline runtime history was read from `data/computeruse.sqlite3` and `logs/debug_timing.jsonl`. These numbers are a real desktop-run snapshot from timing records dated `2026-07-05` UTC, not synthetic lab benchmarks.
 
 ### History Snapshot
 
@@ -330,7 +339,9 @@ These files are local runtime state and are ignored by Git:
 | Path | Purpose |
 | --- | --- |
 | `sessions/active_session.json` | Current active task state. |
-| `screenshots/current.png` | Latest raw screenshot. |
+| `screenshots/current.png` | Latest manual/MCP raw screenshot. |
+| `screenshots/agent-current.png` | Latest agent-loop screenshot (rolling, not historical). |
+| `screenshots/agent-planner.png` or `agent-planner.jpg` | Latest adaptive agent planner image. |
 | `screenshots/planner.png` | Planner screenshot with rulers and element markers. |
 | `logs/debug_timing.jsonl` | Timing and resource metrics. |
 | `data/computeruse.sqlite3` | Local run history and step summaries. |

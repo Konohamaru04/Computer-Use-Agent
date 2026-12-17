@@ -1,0 +1,54 @@
+# ComputerUse competitive engineering review
+
+Reviewed 2026-12-17 against [Freefall](https://github.com/walidboulanouar/freefall) and ComputerUse's main branch. This is a code-level comparison, not a claim that either application wins a head-to-head benchmark. Freefall's README describes macOS as its main platform and Windows/Linux as previews. Its own benchmarks include simulated clients and model stubs; they are not comparable to our existing live desktop timing history.
+
+## What Freefall does differently
+
+| Area | Concrete finding in Freefall | ComputerUse before this change | Decision |
+|---|---|---|---|
+| Fast commands | [instant.py](https://github.com/walidboulanouar/freefall/blob/main/src/freefall/instant.py) recognizes narrowly defined commands, with browser-context checks. | Every task went through Ollama. | **Implemented** a conservative exact-command route for scrolling, page keys, and browser shortcuts. Compound tasks still go to the planner. |
+| Capture & settling | [capture/gate.py](https://github.com/walidboulanouar/freefall/blob/main/src/freefall/capture/gate.py), [capture/ring.py](https://github.com/walidboulanouar/freefall/blob/main/src/freefall/capture/ring.py), and [brain/loop.py](https://github.com/walidboulanouar/freefall/blob/main/src/freefall/brain/loop.py) use change gating and frame-aware settling. | Pre- and post-action PNGs; fixed 1.2 s delay on most actions. | **Implemented** in-memory settling with a bounded wait, reuse of a recently verified frame, atomic rolling capture writes, and content-aware image encoding. |
+| Accessibility | [Windows client design](https://github.com/walidboulanouar/freefall/blob/main/clients/windows/README.md) describes native UIA cache requests, target re-location, and native patterns. | Per-role UIA enumeration repeated for 16 roles, text matching could select an arbitrary near tie. | **Implemented** single subtree traversal with per-role caps and ambiguous target rejection. Native cached UIA patterns are a next-phase project. |
+| Control & safety | [Brain loop](https://github.com/walidboulanouar/freefall/blob/main/src/freefall/brain/loop.py) separates input, safety decisions, refusal and interruption. The Windows client checks focus and releases held inputs. | Pause could leave a stale action; stop waited for a full inference stream. | **Implemented** interruptible inference, re-observation after pause, foreground-window guard, bounded repeated-action detection, and an overlay Pause/Resume/Stop control. No claim of a full safety or consent gate. |
+| Planner architecture | [Provider implementations](https://github.com/walidboulanouar/freefall/tree/main/src/freefall/providers), [decision engines](https://github.com/walidboulanouar/freefall/tree/main/src/freefall/decide), and [brain prompt](https://github.com/walidboulanouar/freefall/blob/main/src/freefall/brain/prompt.py) separate planning from quick decisions and support multiple providers. | Ollama vision JSON per action. | Keep local Ollama by default. Implement capability-based provider/strategy abstraction and safe action groups next; do not send screenshots to additional providers by default. |
+| Usability | Voice/live flows, native companion, setup and shortcuts are important product features; Windows background execution remains platform-specific. | Desktop app has a minimized runner and status overlay, no voice or private/background mode. | **Implemented** direct overlay controls, Ctrl+Enter, and local commands without model selection. Voice, push-to-talk, onboarding, and native background control follow separately. |
+| Verification | [BENCHMARKS.md](https://github.com/walidboulanouar/freefall/blob/main/BENCHMARKS.md) records success, safety, first feedback, actions, costs, and frame counts. | Timing logs and sample prompts, no automated suite. | **Implemented** deterministic Python tests, Windows CI, frontend build check, local route counts, and reproducible codec benchmark. |
+
+The implementation is original and keeps the existing Python/Tauri/React stack and MCP action protocol. Freefall is MIT-licensed; no Freefall source files or assets were imported.
+
+## Phase 1 engineering choices and limitations
+
+- Exact local phrases: `scroll down`, `scroll up 4`, `page up`, `page down`. In verified browser processes only: `new tab`, `open a new tab`, `go back`, `go forward`, `reload page`, `refresh page`, `open find bar`. These acknowledge dispatch, not inferred completion. A compound request uses the vision planner.
+- Each planned action is still separately validated. We don't batch uncertain coordinate clicks. The original grid coordinate system and monitor origin are preserved even when JPEG is selected.
+- Visual settling observes RGB thumbnails of raw captures. Two stable samples following a visible change can finish early; no visible change waits the original budget. More cheap raw samples can be captured during settling; only the final frame is encoded for verification. Reuse is capped at 500 ms and invalidated when the foreground changes or the user pauses.
+- Native-pixel tile sampling selects JPEG only when it appears at least 20% smaller; otherwise use lossless PNG. Selection is a heuristic, not a guarantee of best compression. JPEG keeps dimensions but is lossy. GPU resource collection is refreshed asynchronously rather than blocking each action.
+- Pausing cancels active inference and discards the old observation. Stop cancels the inference stream and waits for any already-started blocking OS operation to return. It does not undo actions or guarantee interruption of a native OS driver. The foreground guard is best-effort on Windows; it does not detect every UI change inside a window.
+- Identical actions with a nearly unchanged thumbnail or identical failures are stopped after three attempts. This is a fail-safe for stalled planners, not semantic verification. The model still needs to choose correctly.
+- Dry run ends after one validated preview because fake actions cannot change the real screen. Rolling screenshots are **not** archival evidence for historical steps. The agent writes `screenshots/agent-current.png` and `agent-planner.png` or `agent-planner.jpg`; manual/MCP captures keep their original paths. Existing logs/screenshots may contain sensitive local data.
+- Real Windows UIA, native input, and Tauri overlay interaction must still be exercised on Windows with a real model.
+
+## Offline measurements
+
+Run `python -m unittest discover -s tests -v` and `python -m scripts.benchmark_efficiency --runs 20` from the repository root.
+
+An actual 20-run offline result (Linux, Python 3.12, Pillow 13.0.0; no live desktop/model):
+
+| Fixture / codec | Render + encode median | Image bytes |
+|---|---:|---:|
+| Flat UI / PNG | 98.98 ms | 134,841 |
+| Flat UI / JPEG | 66.33 ms | 479,916 |
+| Flat UI / adaptive (PNG) | 99.45 ms | 134,841 |
+| High-entropy RGB noise / PNG | 383.87 ms | 6,250,614 |
+| High-entropy RGB noise / JPEG | 91.45 ms | 3,647,707 |
+| High-entropy RGB noise / adaptive (JPEG) | 107.73 ms | 3,647,707 |
+
+The flat UI shows why a universal JPEG rule is a mistake. The noisy synthetic fixture shows the other extreme; it is not a photo or a representative desktop. The router bypassed 4 of 5 explicit/mixed fixture requests (not an estimate of normal user workload). The two-step loop test requires two captured frames instead of three with a zero-settle fixture. These measurements don't establish live action accuracy, local model token savings or superiority to Freefall.
+
+## Roadmap toward a leading Windows-first computer-use system
+
+1. **Phase 2 — native perception and action safety.** Bind UIA RuntimeIds and native actions (Invoke, Toggle, Value, Selection), use cached UIA properties and re-resolve target immediately before input; keep screen-grounding fallback. Implement target-window-scoped capture, explicit confirmation for high-impact operations, user-input interruption, and Unicode typing. Evaluate D3D11/Windows Graphics Capture versus MSS on actual desktop workloads.
+2. **Phase 3 — planner efficiency.** Introduce provider-neutral planner interface, per-model capabilities, structured output, lightweight no-image decision route for unambiguous accessible controls, and bounded action batches whose individual effects are verified. Support local vision and optional explicitly configured remote APIs. Add provider timing and token telemetry.
+3. **Phase 4 — companion UX.** Global push-to-talk, local speech-to-text, command palette, guided setup and permission diagnostics, task cancellation from the overlay and a global emergency shortcut, saved workflows, and a clear task confirmation UX.
+4. **Phase 5 — reproducible head-to-head benchmark.** Build fixture apps and fixed tasks for Windows Settings, Explorer, Notepad, browser navigation, spreadsheets, multilingual input and ambiguous commands. Measure task completion, accidental actions, p50/p95 first feedback and action latency, model calls, image bytes, and GPU memory. Compare the same hardware/model/fixture to Freefall and alternative agents. Include interruption, unsafe request, prompt-injection, no-change and app-focus tests. Only market a lead after repeatable results demonstrate it.
+
+Priorities: correct and safe input first; measurable speed second; feature breadth third.

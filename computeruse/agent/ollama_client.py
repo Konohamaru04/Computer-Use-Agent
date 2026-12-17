@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import inspect
@@ -9,6 +10,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, cast
+from urllib.parse import urlsplit
 
 import httpx
 from PIL import Image
@@ -31,13 +33,15 @@ PlannerStreamCallback = Callable[[dict[str, Any]], Awaitable[None] | None]
 class OllamaClient:
     def __init__(self, base_url: str = OLLAMA_BASE_URL, timeout_s: float = 180.0) -> None:
         self.base_url = base_url.rstrip("/")
-        self._client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_s))
+        # Local requests should not be routed through system HTTP/SOCKS proxies.
+        loopback = urlsplit(self.base_url).hostname in {"localhost", "127.0.0.1", "::1"}
+        self._client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_s), trust_env=not loopback)
 
     async def close(self) -> None:
         await self._client.aclose()
 
     async def list_models(self) -> list[ModelInfo]:
-        response = await self._client.get(f"{self.base_url}/api/tags")
+        response = await self._client.get(f"{self.base_url}/api/tags", timeout=5.0)
         response.raise_for_status()
         data = response.json()
         return rank_models(data.get("models", []))
@@ -51,7 +55,7 @@ class OllamaClient:
         stream_callback: PlannerStreamCallback | None = None,
     ) -> PlannerResponse:
         encode_start = time.perf_counter()
-        image_b64 = encode_png_base64(screenshot_path)
+        image_b64 = await asyncio.to_thread(encode_png_base64, screenshot_path)
         encode_ms = int((time.perf_counter() - encode_start) * 1000)
 
         content = user_prompt
@@ -75,6 +79,8 @@ class OllamaClient:
         request_start = time.perf_counter()
         raw_parts: list[str] = []
         reasoning_parts: list[str] = []
+        last_emit = 0.0
+        finished = False
 
         async with self._client.stream("POST", f"{self.base_url}/api/chat", json=payload) as response:
             response.raise_for_status()
@@ -89,6 +95,8 @@ class OllamaClient:
                     continue
                 data = cast(dict[str, Any], decoded)
 
+                if data.get("error"):
+                    raise RuntimeError(f"Ollama stream error: {data['error']}")
                 content_delta = _extract_content_delta(data)
                 reasoning_delta = _extract_reasoning_delta(data)
                 if content_delta:
@@ -96,7 +104,9 @@ class OllamaClient:
                 if reasoning_delta:
                     reasoning_parts.append(reasoning_delta)
 
-                if stream_callback and (content_delta or reasoning_delta or data.get("done")):
+                now = time.perf_counter()
+                if stream_callback and (data.get("done") or ((content_delta or reasoning_delta) and now - last_emit >= 0.075)):
+                    last_emit = now
                     raw = "".join(raw_parts)
                     reasoning = "".join(reasoning_parts).strip()
                     await _maybe_await(
@@ -110,8 +120,11 @@ class OllamaClient:
                         )
                     )
                 if data.get("done"):
+                    finished = True
                     break
 
+        if not finished:
+            raise RuntimeError("Ollama response ended before the final stream message")
         ollama_ms = int((time.perf_counter() - request_start) * 1000)
         raw = "".join(raw_parts)
         return PlannerResponse(raw=str(raw), encode_ms=encode_ms, ollama_ms=ollama_ms)

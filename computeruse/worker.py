@@ -22,6 +22,7 @@ class Worker:
         self.sessions = SessionManager()
         self.control: LoopControl | None = None
         self.current_task: asyncio.Task[Any] | None = None
+        self.models_task: asyncio.Task[None] | None = None
 
     async def run(self) -> None:
         await self.emit({"type": "ready"})
@@ -29,6 +30,11 @@ class Worker:
             line = await asyncio.to_thread(sys.stdin.readline)
             if not line:
                 await self.stop_current_task()
+                if self.current_task:
+                    await asyncio.gather(self.current_task, return_exceptions=True)
+                if self.models_task:
+                    self.models_task.cancel()
+                    await asyncio.gather(self.models_task, return_exceptions=True)
                 await self.ollama.close()
                 return
 
@@ -38,22 +44,22 @@ class Worker:
                 await self.emit({"type": "error", "message": f"invalid command JSON: {exc}"})
                 continue
 
+            if not isinstance(command, dict):
+                await self.emit({"type": "error", "message": "Command must be a JSON object."})
+                continue
             await self.handle_command(command)
 
     async def handle_command(self, command: dict[str, Any]) -> None:
         command_type = command.get("type")
 
         if command_type == "list_models":
-            try:
-                models = await self.ollama.list_models()
-                await self.emit({"type": "models", "models": [model.as_dict() for model in models]})
-            except Exception as exc:
-                await self.emit({"type": "error", "message": f"failed to list models: {exc}"})
+            if self.models_task is None or self.models_task.done():
+                self.models_task = asyncio.create_task(self.emit_models())
             return
 
         if command_type == "take_screenshot":
             try:
-                shot = capture_screenshot()
+                shot = await asyncio.to_thread(capture_screenshot)
                 await self.emit(
                     {
                         "type": "screenshot",
@@ -93,15 +99,15 @@ class Worker:
             return
 
         if command_type == "pause":
-            if self.control:
+            if self.control and self.current_task and not self.current_task.done() and not self.control.stop_requested:
                 self.control.pause()
-            await self.emit({"type": "status", "status": "paused"})
+                await self.emit({"type": "status", "status": "paused"})
             return
 
         if command_type == "resume":
-            if self.control:
+            if self.control and self.current_task and not self.current_task.done() and not self.control.stop_requested:
                 self.control.resume()
-            await self.emit({"type": "status", "status": "running"})
+                await self.emit({"type": "status", "status": "running"})
             return
 
         if command_type == "stop":
@@ -120,8 +126,9 @@ class Worker:
         if not task:
             await self.emit({"type": "error", "message": "start_task requires task"})
             return
-        if not model:
-            await self.emit({"type": "error", "message": "start_task requires model"})
+        max_steps = _int_option(command.get("max_steps"), default=DEFAULT_MAX_STEPS)
+        if not 1 <= max_steps <= 200:
+            await self.emit({"type": "session_failed", "reason": "Max steps must be between 1 and 200."})
             return
 
         self.control = LoopControl()
@@ -131,10 +138,18 @@ class Worker:
                 task=task,
                 model=model,
                 dry_run=bool(command.get("dry_run", False)),
-                max_steps=int(command.get("max_steps") or DEFAULT_MAX_STEPS),
+                max_steps=max_steps,
                 control=self.control,
             )
         )
+
+    async def emit_models(self) -> None:
+        try:
+            models = await self.ollama.list_models()
+            await self.emit({"type": "models", "models": [model.as_dict() for model in models]})
+        except Exception as exc:
+            await self.emit({"type": "models", "models": []})
+            await self.emit({"type": "model_warning", "message": f"Ollama unavailable: {exc}"})
 
     async def emit_history(self, *, limit: int = 50) -> None:
         sessions = self.sessions.list_history(limit=limit)
@@ -149,7 +164,7 @@ class Worker:
         if self.control:
             self.control.stop()
         if self.current_task and not self.current_task.done():
-            await self.emit({"type": "status", "status": "cancelled"})
+            await self.emit({"type": "status", "status": "stopping"})
             return
         await self.emit({"type": "status", "status": "idle"})
 
