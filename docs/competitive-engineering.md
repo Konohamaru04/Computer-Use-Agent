@@ -46,9 +46,20 @@ The flat UI shows why a universal JPEG rule is a mistake. The noisy synthetic fi
 
 ## Roadmap toward a leading Windows-first computer-use system
 
-1. **Phase 2 — native perception and action safety.** Bind UIA RuntimeIds and native actions (Invoke, Toggle, Value, Selection), use cached UIA properties and re-resolve target immediately before input; keep screen-grounding fallback. Implement target-window-scoped capture, explicit confirmation for high-impact operations, user-input interruption, and Unicode typing. Evaluate D3D11/Windows Graphics Capture versus MSS on actual desktop workloads.
+1. **Phase 2 — native perception and action safety (first implementation on main).** Bind UIA RuntimeIds and native actions (Invoke, Toggle, Value, Selection), use cached UIA properties and re-resolve target immediately before input; keep screen-grounding fallback. Implement target-window-scoped capture, explicit confirmation for high-impact operations, user-input interruption, and Unicode typing. Evaluate D3D11/Windows Graphics Capture versus MSS on actual desktop workloads.
 2. **Phase 3 — planner efficiency.** Introduce provider-neutral planner interface, per-model capabilities, structured output, lightweight no-image decision route for unambiguous accessible controls, and bounded action batches whose individual effects are verified. Support local vision and optional explicitly configured remote APIs. Add provider timing and token telemetry.
 3. **Phase 4 — companion UX.** Global push-to-talk, local speech-to-text, command palette, guided setup and permission diagnostics, task cancellation from the overlay and a global emergency shortcut, saved workflows, and a clear task confirmation UX.
 4. **Phase 5 — reproducible head-to-head benchmark.** Build fixture apps and fixed tasks for Windows Settings, Explorer, Notepad, browser navigation, spreadsheets, multilingual input and ambiguous commands. Measure task completion, accidental actions, p50/p95 first feedback and action latency, model calls, image bytes, and GPU memory. Compare the same hardware/model/fixture to Freefall and alternative agents. Include interruption, unsafe request, prompt-injection, no-change and app-focus tests. Only market a lead after repeatable results demonstrate it.
 
 Priorities: correct and safe input first; measurable speed second; feature breadth third.
+
+
+## Phase 2: native Windows control
+
+- UIA observations retain runtime ID, owning process and root HWND (internal metadata, not a model instruction). Before an element action, a fresh UIA hit test re-resolves the exact identity, name, role and enabled/visible state. Native Invoke, Toggle and SelectionItem patterns are preferred for appropriate controls. An unsupported pattern can fall back to a verified click; an uncertain or stale dispatch cannot.
+- `set_element_value` uses ValuePattern for verified editable controls and rejects password/read-only controls. It replaces the entire value; regular typing remains separate.
+- Windows Unicode input uses SendInput with UTF-16 units (including surrogate pairs), paced per character, with focus/revision/modifier checks. A partial dispatch is not retried. Drags check interruption between segments and release the held button.
+- Ctrl+Alt+F12 stops an active task. This is a polling emergency chord, not an exclusive global OS hook.
+- **Lock window** (CLI `--window-only`) limits screen capture to the initial foreground window's visible rectangle, filters UIA targets to its HWND, checks pointer targets and stops when focus is lost. This is a composited desktop crop, **not a private capture surface**: overlapping UI can still appear. It is not unrestricted background input.
+- **Confirm actions** optionally requires explicit approval for each input through the desktop/overlay. Unique approval IDs prevent stale responses; stop, pause, rejection and timeout prevent execution. Dry run does not send input.
+- Remaining native work: D3D11/WGC private window capture, background mode with dedicated process/window isolation, native UIA cached-property traversal, and real interactive Windows checks. The implementation intentionally does not send unscoped background messages or pretend that MSS is GPU capture.

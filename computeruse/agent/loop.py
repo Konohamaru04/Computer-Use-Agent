@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
@@ -27,7 +28,7 @@ from computeruse.schemas.session import ActiveSession
 from computeruse.tools.executor import ToolResult, execute_action
 from computeruse.tools.screen import ScreenshotResult
 from computeruse.tools.screenshot import CapturedFrame, capture_frame, create_planner_screenshot
-from computeruse.tools.window import foreground_window
+from computeruse.tools.window import foreground_window, emergency_stop_pressed, window_rect
 
 EventEmitter = Callable[[dict[str, Any]], Awaitable[None] | None]
 
@@ -52,6 +53,7 @@ class LoopControl:
         self.revision = 0
         self._stop_event = asyncio.Event()
         self._pause_event = asyncio.Event()
+        self.approval: tuple[str, asyncio.Future[bool]] | None = None
 
     def pause(self) -> None:
         if self._resume_event.is_set():
@@ -67,6 +69,29 @@ class LoopControl:
         self.stop_requested = True
         self._stop_event.set()
         self._resume_event.set()
+
+    def respond(self, approval_id: str, accepted: bool) -> bool:
+        if self.approval is None or self.approval[0] != approval_id or self.approval[1].done():
+            return False
+        self.approval[1].set_result(accepted)
+        return True
+
+    async def request_approval(self, emit: EventEmitter, action: dict[str, Any]) -> bool:
+        approval_id = uuid.uuid4().hex
+        future = asyncio.get_running_loop().create_future()
+        self.approval = (approval_id, future)
+        try:
+            event = emit({"type": "approval_required", "approval_id": approval_id, "action": action})
+            if inspect.isawaitable(event):
+                await event
+            return bool(await self.interruptible(asyncio.wait_for(future, 120), replan_on_pause=True))
+        finally:
+            self.approval = None
+            if not future.done():
+                future.cancel()
+            event = emit({"type": "approval_resolved", "approval_id": approval_id})
+            if inspect.isawaitable(event):
+                await event
 
     async def checkpoint(self) -> None:
         if self.stop_requested:
@@ -124,6 +149,8 @@ class AgentRunner:
         dry_run: bool = False,
         max_steps: int = DEFAULT_MAX_STEPS,
         control: LoopControl | None = None,
+        window_only: bool = False,
+        confirm_actions: bool = False,
     ) -> ActiveSession:
         control = control or LoopControl()
         session = self.sessions.start(task=task, selected_model=model)
@@ -134,19 +161,54 @@ class AgentRunner:
         cached: tuple[CapturedFrame, ScreenshotResult, float, int, tuple[int, str] | None] | None = None
         step_index = 1
         repeated, last_stall = 0, ""
+
+        async def emergency_watch() -> None:
+            while not control.stop_requested:
+                if emergency_stop_pressed():
+                    control.stop()
+                    await self._emit({"type": "status", "status": "stopping"})
+                    return
+                await asyncio.sleep(0.08)
+
+        emergency = asyncio.create_task(emergency_watch())
+        locked = foreground_window() if window_only else None
+        observed_bounds: tuple[int, int, int, int] | None = None
+
+        def capture() -> CapturedFrame:
+            nonlocal observed_bounds
+            if not window_only:
+                return capture_frame()
+            if locked is None or foreground_window() != locked:
+                raise RuntimeError("Locked window lost focus; no further input or screenshots")
+            bounds = window_rect(locked[0])
+            if bounds is None:
+                raise RuntimeError("Locked window is not visible")
+            image = capture_frame(region=bounds)
+            if foreground_window() != locked or window_rect(locked[0]) != bounds:
+                raise RuntimeError("Locked window changed during capture")
+            observed_bounds = bounds
+            return image
+
+        def scope_valid() -> bool:
+            return (not window_only or
+                    (locked is not None and foreground_window() == locked
+                     and observed_bounds is not None and window_rect(locked[0]) == observed_bounds))
+
         try:
+            if window_only and locked is None:
+                raise RuntimeError("Window-only mode requires a visible Windows foreground window")
             while step_index <= max_steps:
                 await control.checkpoint()
                 revision = control.revision
                 await self._emit({"type": "step_started", "step_index": step_index})
                 foreground = foreground_window()
 
-                reused = bool(cached and time.monotonic() - cached[2] <= 0.5
+                reused = bool(cached and scope_valid() and time.monotonic() - cached[2] <= 0.5
                               and cached[3] == revision and foreground == cached[4])
                 if reused and cached is not None:
                     frame, observe = cached[:2]
                 else:
-                    frame = await asyncio.to_thread(capture_frame)
+                    frame = await asyncio.to_thread(capture)
                     observe = await asyncio.to_thread(frame.save, SCREENSHOTS_DIR / "agent-current.png")
                     await self._emit_screenshot(observe)
                 cached = None
@@ -163,6 +225,11 @@ class AgentRunner:
                     if not model:
                         raise ValueError("Select an Ollama vision model for this task. Only explicit local shortcuts work without one.")
                     perception = await asyncio.to_thread(collect_screen_elements, observe)
+                    if window_only and locked:
+                        perception = PerceptionResult(
+                            [e for e in perception.elements if e.root_hwnd == locked[0]],
+                            perception.perception_ms, "Locked-window elements only",
+                        )
                     await control.checkpoint()
                     if revision != control.revision:
                         continue
@@ -185,6 +252,16 @@ class AgentRunner:
                     continue
                 action_payload = action.model_dump(mode="json")
                 await self._emit({"type": "model_action", "action": action_payload})
+                if confirm_actions and not dry_run and action.action not in {ActionName.DONE, ActionName.FAIL, ActionName.WAIT, ActionName.SCREENSHOT}:
+                    try:
+                        if not await control.request_approval(self.emit, action_payload):
+                            control.stop()
+                            raise StopRequested()
+                    except ReplanRequested:
+                        continue
+                    await control.checkpoint()
+                    if revision != control.revision:
+                        continue
 
                 verify = observe
                 verify_ms = settle_ms = 0
@@ -217,10 +294,17 @@ class AgentRunner:
                             result = ToolResult(True, "dry run: skipped wait", 0)
                         else:
                             def guarded_input() -> ToolResult:
+                                if not scope_valid():
+                                    return ToolResult(False, "Locked window changed; re-observe before input", 0, True)
                                 if not dry_run and foreground is not None and foreground_window() != foreground:
                                     return ToolResult(False, "Foreground window changed before input; re-observing.", 0, True)
                                 return execute_action(action, dry_run=dry_run, screenshot=observe,
-                                                      elements=perception.elements)
+                                                      elements=perception.elements,
+                                                      continue_input=lambda: (
+                                                          not control.stop_requested and revision == control.revision
+                                                          and (foreground is None or foreground_window() == foreground)
+                                                          and scope_valid()
+                                                      ), target_hwnd=locked[0] if locked else None)
                             result = await asyncio.to_thread(guarded_input)
                     await self._emit({"type": "tool_result", "ok": result.ok, "message": result.message,
                                       "recoverable": result.recoverable})
@@ -229,7 +313,7 @@ class AgentRunner:
                     if not dry_run:
                         frame, settle_ms, settled_early = await self._observe_after_action(
                             before=frame, action=action, action_ok=result.ok, control=control,
-                            quick=direct is not None)
+                            quick=direct is not None, capture=capture)
                         captured_at = time.monotonic()
                         verify = await asyncio.to_thread(frame.save, SCREENSHOTS_DIR / "agent-current.png")
                         if revision == control.revision:
@@ -311,6 +395,8 @@ class AgentRunner:
             await self._emit({"type": "session_failed", "reason": reason})
             return session
         finally:
+            emergency.cancel()
+            await asyncio.gather(emergency, return_exceptions=True)
             if self._owns_ollama:
                 await self.ollama.close()
 
@@ -391,6 +477,7 @@ class AgentRunner:
     async def _observe_after_action(
         self, *, before: CapturedFrame, action: PlannerAction, action_ok: bool, control: LoopControl,
         quick: bool = False,
+        capture: Callable[[], CapturedFrame] = capture_frame,
     ) -> tuple[CapturedFrame, int, bool]:
         budget = _settle_delay_ms(action, self.action_delay_ms, dry_run=False, action_ok=action_ok)
         if quick:
@@ -399,13 +486,13 @@ class AgentRunner:
             budget = min(budget, 250)
         start = time.perf_counter()
         if budget <= 0:
-            return await asyncio.to_thread(capture_frame), 0, False
+            return await asyncio.to_thread(capture), 0, False
         stable = StableAfterChange(before.thumbnail())
         deadline = start + budget / 1000
         while True:
             await control.interruptible(asyncio.sleep(max(0, min(0.12, deadline - time.perf_counter()))))
             await control.checkpoint()
-            frame = await asyncio.to_thread(capture_frame)
+            frame = await asyncio.to_thread(capture)
             await control.checkpoint()
             elapsed = int((time.perf_counter() - start) * 1000)
             if time.perf_counter() >= deadline:

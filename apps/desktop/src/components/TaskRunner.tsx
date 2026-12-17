@@ -6,6 +6,10 @@ interface Props {
   setTask: (task: string) => void;
   dryRun: boolean;
   setDryRun: (dryRun: boolean) => void;
+  windowOnly: boolean;
+  setWindowOnly: (value: boolean) => void;
+  confirmActions: boolean;
+  setConfirmActions: (value: boolean) => void;
   maxSteps: number;
   setMaxSteps: (maxSteps: number) => void;
   status: RunStatus;
@@ -22,6 +26,7 @@ export function TaskRunner({
   setTask,
   dryRun,
   setDryRun,
+  windowOnly, setWindowOnly, confirmActions, setConfirmActions,
   maxSteps,
   setMaxSteps,
   status,
@@ -80,6 +85,11 @@ export function TaskRunner({
           />
         </label>
       </div>
+      <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+        <label className="flex items-center gap-2"><input type="checkbox" disabled={busy} checked={windowOnly} onChange={e => setWindowOnly(e.target.checked)} /> Lock window</label>
+        <label className="flex items-center gap-2"><input type="checkbox" disabled={busy} checked={confirmActions} onChange={e => setConfirmActions(e.target.checked)} /> Confirm actions</label>
+      </div>
+      <div className="mt-1 text-xs text-ink/65">Emergency stop: Ctrl+Alt+F12</div>
       <div className="mt-4 grid grid-cols-2 gap-2">
         <button
           className="flex items-center justify-center gap-2 rounded-md bg-moss px-3 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"

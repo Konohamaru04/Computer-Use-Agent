@@ -129,10 +129,13 @@ export type WorkerCommand =
       model: string;
       dry_run: boolean;
       max_steps: number;
+      window_only?: boolean;
+      confirm_actions?: boolean;
     }
   | { type: "pause" }
   | { type: "resume" }
   | { type: "stop" }
+  | { type: "approve_action" | "reject_action"; approval_id: string }
   | { type: "take_screenshot" }
   | { type: "list_history"; limit?: number }
   | { type: "get_history_session"; session_id: string };
@@ -146,6 +149,8 @@ export type WorkerEvent =
   | { type: "step_started"; step_index: number }
   | PlannerStreamEvent
   | { type: "model_action"; action: PlannerAction }
+  | { type: "approval_required"; approval_id: string; action: PlannerAction }
+  | { type: "approval_resolved"; approval_id: string }
   | { type: "tool_result"; ok: boolean; message: string; recoverable?: boolean }
   | TimingEvent
   | { type: "session_done"; summary: string }
@@ -161,6 +166,7 @@ export interface WidgetState {
   stepIndex: number;
   maxSteps: number;
   action?: PlannerAction | null;
+  approvalId?: string | null;
   message: string;
   reasoning?: string;
   reasoningPhase?: "plan" | "repair" | null;

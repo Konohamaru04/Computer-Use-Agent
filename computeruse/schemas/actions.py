@@ -18,6 +18,7 @@ class ActionName(str, Enum):
     CLICK_ELEMENT = "click_element"
     DOUBLE_CLICK_ELEMENT = "double_click_element"
     MOVE_ELEMENT = "move_element"
+    SET_ELEMENT_VALUE = "set_element_value"
     CLICK_TARGET = "click_target"
     MOVE_TARGET = "move_target"
     TYPE_TEXT = "type_text"
@@ -47,6 +48,7 @@ ELEMENT_ACTIONS = {
     ActionName.CLICK_ELEMENT,
     ActionName.DOUBLE_CLICK_ELEMENT,
     ActionName.MOVE_ELEMENT,
+    ActionName.SET_ELEMENT_VALUE,
 }
 
 TARGET_ACTIONS = {
@@ -114,10 +116,10 @@ class PlannerAction(BaseModel):
                     raise ValueError(f"{self.action.value} args.role must be a string")
                 args["role"] = role.strip()
 
-        if self.action == ActionName.TYPE_TEXT:
+        if self.action in {ActionName.TYPE_TEXT, ActionName.SET_ELEMENT_VALUE}:
             text = args.get("text")
-            if not isinstance(text, str) or not text:
-                raise ValueError("type_text requires a non-empty string args.text")
+            if not isinstance(text, str) or (self.action == ActionName.TYPE_TEXT and not text):
+                raise ValueError(f"{self.action.value} requires a string args.text")
             if len(text) > 5000:
                 raise ValueError("type_text args.text is too long")
 

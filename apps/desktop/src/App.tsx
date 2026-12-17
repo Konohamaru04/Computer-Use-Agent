@@ -52,6 +52,9 @@ export default function App() {
   const [selectedModel, setSelectedModel] = useState("");
   const [task, setTask] = useState("");
   const [dryRun, setDryRun] = useState(false);
+  const [windowOnly, setWindowOnly] = useState(false);
+  const [confirmActions, setConfirmActions] = useState(false);
+  const [approvalId, setApprovalId] = useState<string | null>(null);
   const [maxSteps, setMaxSteps] = useState(50);
   const [status, setStatus] = useState<RunStatus>("idle");
   const [screenshot, setScreenshot] = useState<ScreenshotEvent | null>(null);
@@ -73,6 +76,11 @@ export default function App() {
         client.send({ type: payload }).catch((err) => setError(String(err)));
       }
     });
+    const unlistenApproval = listen<{ type: "approve_action" | "reject_action"; approval_id: string }>("computeruse-approval", ({ payload }) => {
+      if (payload.type === "approve_action" || payload.type === "reject_action") {
+        client.send(payload).catch((err) => setError(String(err)));
+      }
+    });
     broadcastWidget({ message: "Idle" });
     broadcastCursorWidget({ active: false, status: "idle", stepIndex: 0, screenshot: null });
     client.send({ type: "list_models" }).catch((err) => setError(String(err)));
@@ -81,6 +89,7 @@ export default function App() {
       broadcastCursorWidget({ active: false, status: "idle" });
       unsubscribe();
       unlistenControl.then((unlisten) => unlisten()).catch(() => undefined);
+      unlistenApproval.then((unlisten) => unlisten()).catch(() => undefined);
       client.stop().catch(() => undefined);
     };
   }, []);
@@ -233,6 +242,16 @@ export default function App() {
       setSteps((current) => [...current.filter((step) => step.step_index !== index), nextStep]);
       return;
     }
+    if (event.type === "approval_required") {
+      setApprovalId(event.approval_id);
+      broadcastWidget({ approvalId: event.approval_id, action: event.action, message: "Review action before input" });
+      return;
+    }
+    if (event.type === "approval_resolved") {
+      setApprovalId((current) => current === event.approval_id ? null : current);
+      if (widgetStateRef.current.approvalId === event.approval_id) broadcastWidget({ approvalId: null });
+      return;
+    }
     if (event.type === "tool_result") {
       broadcastWidget({
         status: ["paused", "stopping"].includes(widgetStateRef.current.status)
@@ -339,6 +358,7 @@ export default function App() {
       stepIndex: 0,
       maxSteps: maxStepsRef.current,
       action: null,
+      approvalId: null,
       message: "Starting",
       reasoning: "",
       reasoningPhase: null,
@@ -353,6 +373,7 @@ export default function App() {
     setSteps([]);
     setTimings([]);
     setLastAction(null);
+    setApprovalId(null);
     setError("");
     currentStepRef.current = 0;
     const command = {
@@ -361,6 +382,8 @@ export default function App() {
       model: selectedModel,
       dry_run: dryRun,
       max_steps: maxSteps,
+      window_only: windowOnly,
+      confirm_actions: confirmActions,
     } as const;
     minimizeMainWindow().finally(() => send(command));
   }
@@ -380,6 +403,10 @@ export default function App() {
           setTask={setTask}
           dryRun={dryRun}
           setDryRun={setDryRun}
+          windowOnly={windowOnly}
+          setWindowOnly={setWindowOnly}
+          confirmActions={confirmActions}
+          setConfirmActions={setConfirmActions}
           maxSteps={maxSteps}
           setMaxSteps={setMaxSteps}
           status={status}
@@ -406,6 +433,16 @@ export default function App() {
             <span>{error}</span>
           </div>
         ) : null}
+        {approvalId && (
+          <div className="rounded-lg border border-amber bg-white p-3 text-sm">
+            <div className="font-semibold">Approve this action?</div>
+            <pre className="my-2 max-h-40 overflow-auto whitespace-pre-wrap">{JSON.stringify(lastAction, null, 2)}</pre>
+            <div className="flex gap-2">
+              <button className="rounded bg-moss px-3 py-2 text-white" onClick={() => send({type:"approve_action", approval_id:approvalId})}>Approve</button>
+              <button className="rounded border border-amber px-3 py-2" onClick={() => send({type:"reject_action", approval_id:approvalId})}>Reject and stop</button>
+            </div>
+          </div>
+        )}
         <ScreenshotPanel
           src={screenshotSrc}
           width={screenshot?.width}

@@ -62,19 +62,31 @@ def scroll(clicks: int, x: int | None = None, y: int | None = None) -> MouseResu
     return _run_mouse(lambda gui: gui.scroll(clicks, x=x, y=y), f"scrolled {direction} {abs(clicks)} clicks{target}")
 
 
-def drag(start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 500) -> MouseResult:
+def drag(start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 500, *, allowed: Callable[[], bool] = lambda: True) -> MouseResult:
     duration_s = max(0, duration_ms) / 1000
 
     def operation(gui: _MouseGui) -> None:
         pressed = False
+        if not allowed():
+            raise RuntimeError("drag interrupted")
         gui.moveTo(x=start_x, y=start_y)
+        if not allowed():
+            raise RuntimeError("drag interrupted")
         gui.mouseDown(x=start_x, y=start_y, button="left")
         pressed = True
         try:
-            gui.moveTo(x=end_x, y=end_y, duration=duration_s)
+            segments = max(1, min(100, round(duration_s / 0.05)))
+            for step in range(1, segments + 1):
+                if not allowed():
+                    raise RuntimeError("drag interrupted")
+                x = round(start_x + (end_x - start_x) * step / segments)
+                y = round(start_y + (end_y - start_y) * step / segments)
+                gui.moveTo(x=x, y=y)
+                if duration_s:
+                    time.sleep(duration_s / segments)
         finally:
             if pressed:
-                gui.mouseUp(x=end_x, y=end_y, button="left")
+                gui.mouseUp(button="left")
 
     return _run_mouse(
         operation,

@@ -3,7 +3,7 @@ from __future__ import annotations
 from computeruse.schemas.elements import ScreenElement
 from computeruse.schemas.session import StepRecord
 
-PLANNER_SYSTEM_PROMPT_VERSION = "computeruse-planner-v10"
+PLANNER_SYSTEM_PROMPT_VERSION = "computeruse-planner-v11"
 
 PLANNER_SYSTEM_PROMPT = """You are ComputerUse, a local desktop-control agent.
 
@@ -34,6 +34,7 @@ You have access to these action types:
 - move_element: move the pointer to a detected UI element by its current element ID.
 - click_target: click a visible UI target by a short natural-language query.
 - move_target: move the pointer to a visible UI target by a short natural-language query.
+- set_element_value: replace the value of an identified native Edit/ComboBox by ID; only when the user intends to replace its entire value. Never use for password fields.
 - type_text: type literal text.
 - press: press one key.
 - hotkey: press a key combination.
@@ -48,7 +49,7 @@ Coordinate rules:
 - Do not invent hidden UI elements.
 - Detected UI elements may be listed as E1, E2, E3, etc. These IDs belong only to the current screenshot and are filtered to elements whose click point is not covered by another foreground window.
 - Prefer click_target or move_target when a visible target can be described by text, label, role, or purpose. The runtime will fuzzy-match the query against visible elements and refuse weak matches.
-- Prefer click_element or move_element when a listed element ID clearly matches the target. The runtime will use the element's clickable point or bounds center.
+- Prefer click_element or move_element when a listed element ID clearly matches the target. The runtime re-resolves the target and prefers native UI Automation patterns before a validated pointer fallback.
 - If your thought identifies a specific element ID such as E42, return click_element, double_click_element, or move_element with that element_id instead of a vague click_target query.
 - Never invent an element ID. If no listed element matches, use keyboard shortcuts or raw x/y coordinates as a fallback.
 - Treat the visible element list as the source of truth for element/target actions. If a target from a prior step is no longer listed, do not keep clicking its old ID or old coordinates.
@@ -107,7 +108,7 @@ Output rules:
 Required JSON shape:
 {
   "thought": "Short reason for the next action.",
-  "action": "click | double_click | right_click | move | scroll | drag | click_element | double_click_element | move_element | click_target | move_target | type_text | press | hotkey | wait | screenshot | done | fail",
+  "action": "click | double_click | right_click | move | scroll | drag | click_element | double_click_element | move_element | click_target | move_target | set_element_value | type_text | press | hotkey | wait | screenshot | done | fail",
   "args": {},
   "done": false,
   "confidence": 0.0
@@ -124,6 +125,7 @@ Action argument examples:
 {"action":"move_element","args":{"element_id":"E12"}}
 {"action":"click_target","args":{"query":"YouTube tab","role":"TabItem"}}
 {"action":"move_target","args":{"query":"Search box","role":"Edit"}}
+{"action":"set_element_value","args":{"element_id":"E12","text":"example"}}
 {"action":"type_text","args":{"text":"https://www.youtube.com"}}
 {"action":"press","args":{"key":"enter"}}
 {"action":"hotkey","args":{"keys":["ctrl","l"]}}
@@ -154,6 +156,7 @@ ACTION_SCHEMA_SUMMARY = """Supported actions:
 - move_element args={"element_id": "E12"}
 - click_target args={"query": string, "role": optional string}
 - move_target args={"query": string, "role": optional string}
+- set_element_value args={"element_id": string, "text": string}; replace full editable value
 - type_text args={"text": string}
 - press args={"key": string}
 - hotkey args={"keys": string[]}

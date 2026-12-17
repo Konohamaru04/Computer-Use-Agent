@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 import sys
 from importlib import import_module
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from computeruse.schemas.elements import ScreenElement
@@ -150,7 +150,7 @@ def _collect_uia_elements(screenshot: ScreenshotResult) -> tuple[list[ScreenElem
             visible_at_point = _click_point_hits_wrapper_window(wrapper, screenshot, candidate.click_x, candidate.click_y)
         except Exception:
             error_count += 1
-            visible_at_point = True
+            visible_at_point = sys.platform != "win32"
         if not visible_at_point:
             hidden_count += 1
             continue
@@ -222,6 +222,9 @@ def _wrapper_to_element(wrapper: Any, screenshot: ScreenshotResult) -> ScreenEle
         height=height,
         click_x=click_x,
         click_y=click_y,
+        runtime_id=_runtime_id(wrapper),
+        root_hwnd=_wrapper_root_handle(wrapper),
+        process_id=_process_id(wrapper),
     )
 
 
@@ -300,7 +303,7 @@ def _click_point_hits_wrapper_window(
         _screenshot_to_screen_y(image_y, screenshot),
     )
     if not hit_root:
-        return True
+        return sys.platform != "win32"
     return hit_root == wrapper_root
 
 
@@ -427,15 +430,19 @@ def _element_sort_key(element: ScreenElement) -> tuple[int, int, int, int, int]:
 
 
 def _renumber(element: ScreenElement, index: int) -> ScreenElement:
-    return ScreenElement(
-        id=f"E{index}",
-        source=element.source,
-        role=element.role,
-        name=element.name,
-        x=element.x,
-        y=element.y,
-        width=element.width,
-        height=element.height,
-        click_x=element.click_x,
-        click_y=element.click_y,
-    )
+    return replace(element, id=f"E{index}")
+
+
+def _runtime_id(wrapper: Any) -> tuple[int, ...]:
+    try:
+        value = wrapper.element_info.runtime_id
+        return tuple(int(part) for part in value) if value else ()
+    except Exception:
+        return ()
+
+
+def _process_id(wrapper: Any) -> int:
+    try:
+        return int(wrapper.element_info.process_id or 0)
+    except Exception:
+        return 0

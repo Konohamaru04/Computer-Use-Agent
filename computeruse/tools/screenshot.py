@@ -74,7 +74,7 @@ def _atomic_save(image: Image.Image, path: Path, **options: Any) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def capture_frame(monitor_index: int = 1) -> CapturedFrame:
+def capture_frame(monitor_index: int = 1, *, region: tuple[int, int, int, int] | None = None) -> CapturedFrame:
     ensure_process_dpi_awareness()
     start = time.perf_counter()
     import mss
@@ -84,6 +84,17 @@ def capture_frame(monitor_index: int = 1) -> CapturedFrame:
         if monitor_index >= len(monitors) or monitor_index < 0:
             monitor_index = 1 if len(monitors) > 1 else 0
         monitor = monitors[monitor_index]
+        if region is not None:
+            # Region mode never falls back to the full desktop. MSS captures
+            # composited desktop pixels; this is a crop, not an isolated surface.
+            bounds = monitors[0]
+            l, t, r, b = region
+            l, t = max(l, bounds["left"]), max(t, bounds["top"])
+            r = min(r, bounds["left"] + bounds["width"])
+            b = min(b, bounds["top"] + bounds["height"])
+            if r <= l or b <= t:
+                raise ValueError("Selected window is outside the visible desktop")
+            monitor = {"left": l, "top": t, "width": r-l, "height": b-t}
         shot = sct.grab(monitor)
         image = Image.frombytes("RGB", shot.size, shot.rgb)
     return CapturedFrame(image, int(monitor["left"]), int(monitor["top"]),

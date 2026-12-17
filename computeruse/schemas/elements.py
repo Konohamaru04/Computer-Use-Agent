@@ -15,6 +15,9 @@ class ScreenElement:
     height: int
     click_x: int
     click_y: int
+    runtime_id: tuple[int, ...] = ()
+    root_hwnd: int = 0
+    process_id: int = 0
 
     @property
     def area(self) -> int:

@@ -3,11 +3,14 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from typing import Callable
 
 from computeruse.schemas.actions import ActionName, PlannerAction
 from computeruse.schemas.elements import ScreenElement
-from computeruse.tools import keyboard, mouse
+from computeruse.tools import keyboard, mouse, native_uia
 from computeruse.tools.screen import ScreenshotResult
+from computeruse.tools.window import cursor_position
+from computeruse.agent.perception import _root_window_from_point
 
 
 @dataclass(frozen=True)
@@ -59,6 +62,8 @@ def execute_action(
     dry_run: bool = False,
     screenshot: ScreenshotResult | None = None,
     elements: list[ScreenElement] | None = None,
+    continue_input: Callable[[], bool] = lambda: True,
+    target_hwnd: int | None = None,
 ) -> ToolResult:
     if dry_run and action.action in POINTER_ACTIONS:
         mapped = _map_pointer_args(action, screenshot)
@@ -72,6 +77,12 @@ def execute_action(
             ),
             0,
         )
+
+    if dry_run and action.action == ActionName.SET_ELEMENT_VALUE:
+        element = _find_element(str(action.args["element_id"]).upper(), elements)
+        if element is None or not element.runtime_id or element.role.casefold() not in {"edit", "combobox"}:
+            return ToolResult(False, "No identified editable native element", 0, True)
+        return ToolResult(True, f"dry run: would set value of {element.id}", 0)
 
     if dry_run and action.action in ELEMENT_POINTER_ACTIONS:
         mapped = _map_element_args(action, elements, screenshot)
@@ -132,6 +143,14 @@ def execute_action(
     if dry_run and action.action not in {ActionName.WAIT, ActionName.SCREENSHOT, ActionName.DONE, ActionName.FAIL}:
         return ToolResult(True, f"dry run: skipped {action.action.value}", 0)
 
+    if target_hwnd is not None and not dry_run:
+        scope_error = _scope_pointer_error(action, screenshot, elements, target_hwnd)
+        if scope_error:
+            return ToolResult(False, scope_error, 0, True)
+
+    if not dry_run and not continue_input():
+        return ToolResult(False, "Input interrupted before dispatch", 0, True)
+
     if action.action == ActionName.CLICK:
         mapped = _map_pointer_args(action, screenshot)
         if isinstance(mapped, ToolResult):
@@ -175,41 +194,44 @@ def execute_action(
             mapped_drag.end.x,
             mapped_drag.end.y,
             action.args["duration_ms"],
+            allowed=continue_input,
         )
         message = f"{result.message}; {_drag_mapping_message(mapped_drag)}"
         return ToolResult(result.ok, message, result.execute_ms)
-    if action.action == ActionName.CLICK_ELEMENT:
-        mapped = _map_element_args(action, elements, screenshot)
+    if action.action in ELEMENT_POINTER_ACTIONS | TARGET_POINTER_ACTIONS | {ActionName.SET_ELEMENT_VALUE}:
+        if action.action in TARGET_POINTER_ACTIONS:
+            match = _find_target_element(str(action.args["query"]), elements, role=str(action.args.get("role") or ""))
+            element = match.element
+            if element is None:
+                return ToolResult(False, match.message, 0, True)
+        else:
+            element = _find_element(str(action.args["element_id"]).upper(), elements)
+            if element is None:
+                return ToolResult(False, "Element no longer exists; re-observe", 0, True)
+        mapped = _map_pointer_point(action.action.value, element.click_x, element.click_y, screenshot)
         if isinstance(mapped, ToolResult):
             return mapped
-        result = mouse.click(mapped.x, mapped.y)
-        return _with_mapping(result.ok, result.message, result.execute_ms, mapped)
-    if action.action == ActionName.DOUBLE_CLICK_ELEMENT:
-        mapped = _map_element_args(action, elements, screenshot)
-        if isinstance(mapped, ToolResult):
-            return mapped
-        result = mouse.double_click(mapped.x, mapped.y)
-        return _with_mapping(result.ok, result.message, result.execute_ms, mapped)
-    if action.action == ActionName.MOVE_ELEMENT:
-        mapped = _map_element_args(action, elements, screenshot)
-        if isinstance(mapped, ToolResult):
-            return mapped
-        result = mouse.move(mapped.x, mapped.y)
-        return _with_mapping(result.ok, result.message, result.execute_ms, mapped)
-    if action.action == ActionName.CLICK_TARGET:
-        mapped = _map_target_args(action, elements, screenshot)
-        if isinstance(mapped, ToolResult):
-            return mapped
-        result = mouse.click(mapped.x, mapped.y)
-        return _with_mapping(result.ok, result.message, result.execute_ms, mapped)
-    if action.action == ActionName.MOVE_TARGET:
-        mapped = _map_target_args(action, elements, screenshot)
-        if isinstance(mapped, ToolResult):
-            return mapped
-        result = mouse.move(mapped.x, mapped.y)
-        return _with_mapping(result.ok, result.message, result.execute_ms, mapped)
+        operation = (
+            "set_value" if action.action == ActionName.SET_ELEMENT_VALUE else
+            "click" if action.action in {ActionName.CLICK_ELEMENT, ActionName.CLICK_TARGET} else "validate"
+        )
+        native = native_uia.perform_native(element, mapped.x, mapped.y, operation,
+                                          text=str(action.args.get("text", "")), allowed=continue_input)
+        if native.status == "success":
+            return ToolResult(True, native.message, native.execute_ms)
+        if native.status != "fallback" or operation == "set_value":
+            return ToolResult(False, native.message, native.execute_ms, native.status != "uncertain")
+        if not continue_input():
+            return ToolResult(False, "Input interrupted before pointer fallback", native.execute_ms, True)
+        if action.action == ActionName.DOUBLE_CLICK_ELEMENT:
+            result = mouse.double_click(mapped.x, mapped.y)
+        elif action.action in {ActionName.MOVE_ELEMENT, ActionName.MOVE_TARGET}:
+            result = mouse.move(mapped.x, mapped.y)
+        else:
+            result = mouse.click(mapped.x, mapped.y)
+        return _with_mapping(result.ok, result.message, result.execute_ms + native.execute_ms, mapped)
     if action.action == ActionName.TYPE_TEXT:
-        result = keyboard.type_text(action.args["text"])
+        result = keyboard.type_text(action.args["text"], allowed=continue_input)
         return ToolResult(result.ok, result.message, result.execute_ms)
     if action.action == ActionName.PRESS:
         result = keyboard.press(action.args["key"])
@@ -228,6 +250,32 @@ def execute_action(
     if action.action == ActionName.FAIL:
         return ToolResult(False, action.args["reason"], 0)
     return ToolResult(False, f"unsupported action: {action.action}", 0)
+
+
+def _scope_pointer_error(action: PlannerAction, screenshot: ScreenshotResult | None,
+                         elements: list[ScreenElement] | None, target_hwnd: int) -> str | None:
+    mapped = None
+    if action.action in POINTER_ACTIONS:
+        mapped = _map_pointer_args(action, screenshot)
+    elif action.action in OPTIONAL_POINTER_ACTIONS:
+        mapped = _map_optional_pointer_args(action, screenshot)
+        if mapped is None:
+            point = cursor_position()
+            return None if point and _root_window_from_point(*point) == target_hwnd else "Scroll pointer is outside the locked window"
+    elif action.action in DRAG_POINTER_ACTIONS:
+        mapped = _map_drag_args(action, screenshot)
+    elif action.action in ELEMENT_POINTER_ACTIONS | {ActionName.SET_ELEMENT_VALUE}:
+        mapped = _map_element_args(action, elements, screenshot)
+    elif action.action in TARGET_POINTER_ACTIONS:
+        mapped = _map_target_args(action, elements, screenshot)
+    else:
+        return None
+    if isinstance(mapped, ToolResult):
+        return mapped.message
+    points = (mapped.start, mapped.end) if isinstance(mapped, MappedDrag) else (mapped,)
+    if not all(point is not None and _root_window_from_point(point.x, point.y) == target_hwnd for point in points):
+        return "Pointer target is outside or obscured in the locked window"
+    return None
 
 
 @dataclass(frozen=True)

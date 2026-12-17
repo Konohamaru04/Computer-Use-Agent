@@ -110,6 +110,13 @@ class Worker:
                 await self.emit({"type": "status", "status": "running"})
             return
 
+        if command_type in {"approve_action", "reject_action"}:
+            approval_id = str(command.get("approval_id") or "")
+            if self.control and self.control.respond(approval_id, command_type == "approve_action"):
+                return
+            await self.emit({"type": "error", "message": "No matching pending action approval."})
+            return
+
         if command_type == "stop":
             await self.stop_current_task()
             return
@@ -140,6 +147,8 @@ class Worker:
                 dry_run=bool(command.get("dry_run", False)),
                 max_steps=max_steps,
                 control=self.control,
+                window_only=command.get("window_only") is True,
+                confirm_actions=command.get("confirm_actions") is True,
             )
         )
 

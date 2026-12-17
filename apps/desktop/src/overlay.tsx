@@ -105,9 +105,17 @@ function OverlayWidget() {
           <span>{phaseLabel}</span>
           {state.reasoningStreaming ? <span className="streamDot" aria-label="streaming" /> : null}
         </div>
-        <div className="reasoningBox">
+        {state.approvalId ? (
+          <div className="reasoningBox" onMouseDown={(event) => event.stopPropagation()}>
+            <div title={JSON.stringify(state.action?.args || {})}>{state.action?.action} {JSON.stringify(state.action?.args || {}).slice(0, 110)}</div>
+            <div className="widgetActions">
+              <button type="button" onClick={() => emitTo("main", "computeruse-approval", {type:"approve_action", approval_id:state.approvalId})}>Approve</button>
+              <button type="button" className="stopButton" onClick={() => emitTo("main", "computeruse-approval", {type:"reject_action", approval_id:state.approvalId})}>Reject</button>
+            </div>
+          </div>
+        ) : <div className="reasoningBox">
           {reasoning || "Waiting for the next model response."}
-        </div>
+        </div>}
       </div>
     </div>
   );

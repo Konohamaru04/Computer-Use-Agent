@@ -10,6 +10,13 @@ ComputerUse is a local desktop-control agent for Ollama vision models. It captur
 
 It is built for the daily computer-use workflow: observe, plan, act, verify.
 
+## Native Windows control
+
+- Native UI Automation actions (Invoke/Toggle/Selection/Value) with fresh runtime identity checks, plus verified coordinate fallback.
+- Unicode typing, interruptible input, and Ctrl+Alt+F12 emergency stop.
+- Optional **Lock window** and **Confirm actions** controls. Window lock crops the composited desktop to the initial visible foreground window; it is not private capture or background mode.
+- `computeruse run "inspect the current window" --window-only` enables the same foreground lock in the CLI.
+
 ## Faster, more responsive execution
 
 - **Local quick commands:** `scroll down`, `scroll up 4`, `page up`, and `page down` require no Ollama call. In a recognized browser, `new tab`, `go back`, `go forward`, `reload page`, and `open find bar` are also handled locally.

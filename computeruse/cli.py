@@ -62,6 +62,7 @@ def run(
     task: str = typer.Argument(..., help="Natural-language computer task to run."),
     model: str | None = typer.Option(None, "--model", "-m", help="Ollama model to use."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Validate actions but do not execute mouse/keyboard."),
+    window_only: bool = typer.Option(False, "--window-only", help="Crop to and lock the initial foreground window."),
     max_steps: int = typer.Option(DEFAULT_MAX_STEPS, "--max-steps", help="Maximum agent steps."),
     debug_timing: bool = typer.Option(False, "--debug-timing", help="Print per-phase timing events."),
 ) -> None:
@@ -100,7 +101,7 @@ def run(
                     console.print(f"\n[bold]step {event.get('step_index')}[/bold]")
 
             runner = AgentRunner(ollama=client, emit=emit)
-            await runner.run_task(task=task, model=selected_model or "", dry_run=dry_run, max_steps=max_steps)
+            await runner.run_task(task=task, model=selected_model or "", dry_run=dry_run, max_steps=max_steps, window_only=window_only)
         finally:
             await client.close()
 
