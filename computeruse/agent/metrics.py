@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -21,6 +22,27 @@ class GpuMetric(TypedDict):
 @dataclass
 class MetricsSampler:
     process: Any | None = None
+    _gpu_task: asyncio.Task[dict[str, Any]] | None = field(default=None, init=False)
+    _gpu_cache: dict[str, Any] = field(default_factory=dict, init=False)
+    _gpu_started: float = field(default=0, init=False)
+
+    async def sample_nonblocking(self) -> dict[str, Any]:
+        """Keep the slow external GPU query off the critical action path."""
+        started = time.perf_counter()
+        if self._gpu_task and self._gpu_task.done():
+            if not self._gpu_task.cancelled():
+                try:
+                    self._gpu_cache = self._gpu_task.result()
+                except Exception as exc:
+                    self._gpu_cache = {"gpu_available": False, "gpu_error": str(exc)}
+            self._gpu_task = None
+        if self._gpu_task is None and (not self._gpu_cache or started - self._gpu_started >= 2):
+            self._gpu_started = started
+            self._gpu_task = asyncio.create_task(asyncio.to_thread(_sample_gpu))
+        metrics = await asyncio.to_thread(_sample_psutil, self.process)
+        metrics.update(self._gpu_cache or {"gpu_available": False, "gpu_source": "sampling"})
+        metrics["metrics_ms"] = int((time.perf_counter() - started) * 1000)
+        return metrics
 
     def __post_init__(self) -> None:
         try:

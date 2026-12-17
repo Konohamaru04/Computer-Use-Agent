@@ -10,20 +10,24 @@ from httpx import HTTPError
 
 from computeruse.agent.metrics import MetricsSampler, append_debug_timing_log
 from computeruse.agent.ollama_client import OllamaClient
-from computeruse.agent.perception import collect_screen_elements
+from computeruse.agent.instant import is_browser, resolve_local_action
+from computeruse.agent.perception import PerceptionResult, collect_screen_elements
+from computeruse.agent.settling import StableAfterChange, visual_distance
 from computeruse.agent.prompts import build_user_prompt
 from computeruse.agent.session import SessionManager
 from computeruse.config import (
     DEFAULT_ACTION_DELAY_MS,
+    SCREENSHOTS_DIR,
     DEFAULT_MAX_STEPS,
     DEFAULT_MOVE_SETTLE_MS,
     DEFAULT_REPAIR_ATTEMPTS,
 )
 from computeruse.schemas.actions import ActionName, PlannerAction, parse_planner_action
 from computeruse.schemas.session import ActiveSession
-from computeruse.tools.executor import execute_action
+from computeruse.tools.executor import ToolResult, execute_action
 from computeruse.tools.screen import ScreenshotResult
-from computeruse.tools.screenshot import capture_screenshot, create_planner_screenshot
+from computeruse.tools.screenshot import CapturedFrame, capture_frame, create_planner_screenshot
+from computeruse.tools.window import foreground_window
 
 EventEmitter = Callable[[dict[str, Any]], Awaitable[None] | None]
 
@@ -36,20 +40,32 @@ class StopRequested(Exception):
     pass
 
 
+class ReplanRequested(Exception):
+    pass
+
+
 class LoopControl:
     def __init__(self) -> None:
         self._resume_event = asyncio.Event()
         self._resume_event.set()
         self.stop_requested = False
+        self.revision = 0
+        self._stop_event = asyncio.Event()
+        self._pause_event = asyncio.Event()
 
     def pause(self) -> None:
+        if self._resume_event.is_set():
+            self.revision += 1
+            self._pause_event.set()
         self._resume_event.clear()
 
     def resume(self) -> None:
+        self._pause_event = asyncio.Event()
         self._resume_event.set()
 
     def stop(self) -> None:
         self.stop_requested = True
+        self._stop_event.set()
         self._resume_event.set()
 
     async def checkpoint(self) -> None:
@@ -58,6 +74,28 @@ class LoopControl:
         await self._resume_event.wait()
         if self.stop_requested:
             raise StopRequested()
+
+
+    async def interruptible(self, awaitable: Awaitable[Any], *, replan_on_pause: bool = False) -> Any:
+        """Cancel async inference/waits promptly; never cancel an in-flight OS input."""
+        task = asyncio.ensure_future(awaitable)
+        stopped = asyncio.create_task(self._stop_event.wait())
+        paused = asyncio.create_task(self._pause_event.wait()) if replan_on_pause else None
+        tasks = {task, stopped}
+        if paused is not None:
+            tasks.add(paused)
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if self.stop_requested:
+                raise StopRequested()
+            if paused is not None and paused.done():
+                raise ReplanRequested()
+            return await task
+        finally:
+            for pending in tasks:
+                if not pending.done():
+                    pending.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 class AgentRunner:
@@ -70,6 +108,7 @@ class AgentRunner:
         action_delay_ms: int = DEFAULT_ACTION_DELAY_MS,
         repair_attempts: int = DEFAULT_REPAIR_ATTEMPTS,
     ) -> None:
+        self._owns_ollama = ollama is None
         self.ollama = ollama or OllamaClient()
         self.sessions = sessions or SessionManager()
         self.emit: EventEmitter = emit or _noop_emit
@@ -90,184 +129,168 @@ class AgentRunner:
         session = self.sessions.start(task=task, selected_model=model)
         await self._emit({"type": "session_started", "session_id": session.session_id})
 
+        # One rolling frame serves verification and, when still fresh, the next
+        # observation. The agent files are isolated from manual/MCP captures.
+        cached: tuple[CapturedFrame, ScreenshotResult, float, int, tuple[int, str] | None] | None = None
+        step_index = 1
+        repeated, last_stall = 0, ""
         try:
-            for step_index in range(1, max_steps + 1):
+            while step_index <= max_steps:
                 await control.checkpoint()
+                revision = control.revision
                 await self._emit({"type": "step_started", "step_index": step_index})
+                foreground = foreground_window()
 
-                observe = capture_screenshot()
-                await self._emit_screenshot(observe)
-                perception = collect_screen_elements(observe)
+                reused = bool(cached and time.monotonic() - cached[2] <= 0.5
+                              and cached[3] == revision and foreground == cached[4])
+                if reused and cached is not None:
+                    frame, observe = cached[:2]
+                else:
+                    frame = await asyncio.to_thread(capture_frame)
+                    observe = await asyncio.to_thread(frame.save, SCREENSHOTS_DIR / "agent-current.png")
+                    await self._emit_screenshot(observe)
+                cached = None
+                before_thumbnail = frame.thumbnail()
+                await control.checkpoint()
+                if revision != control.revision:
+                    continue
 
-                prompt = build_user_prompt(
-                    task=task,
-                    step_index=step_index,
-                    screenshot_width=observe.width,
-                    screenshot_height=observe.height,
-                    recent_steps=session.recent_steps,
-                    elements=perception.elements,
-                    perception_message=perception.message,
-                )
+                direct = resolve_local_action(task, browser=is_browser(foreground)) if step_index == 1 else None
+                if direct is not None:
+                    perception = PerceptionResult([], 0, "Explicit local command")
+                    action, model_timing = direct, {"planner_calls": 0, "local_route": 1}
+                else:
+                    if not model:
+                        raise ValueError("Select an Ollama vision model for this task. Only explicit local shortcuts work without one.")
+                    perception = await asyncio.to_thread(collect_screen_elements, observe)
+                    await control.checkpoint()
+                    if revision != control.revision:
+                        continue
+                    prompt = build_user_prompt(
+                        task=task, step_index=step_index, screenshot_width=observe.width,
+                        screenshot_height=observe.height, recent_steps=session.recent_steps,
+                        elements=perception.elements, perception_message=perception.message,
+                    )
+                    try:
+                        action, model_timing = await control.interruptible(self._get_valid_action(
+                            model=model, prompt=prompt, screenshot=observe,
+                            elements=perception.elements, step_index=step_index,
+                        ), replan_on_pause=True)
+                    except ReplanRequested:
+                        continue
 
-                action, model_timing = await self._get_valid_action(
-                    model=model,
-                    prompt=prompt,
-                    screenshot=observe,
-                    elements=perception.elements,
-                    step_index=step_index,
-                )
+                await control.checkpoint()
+                if revision != control.revision:
+                    # Never act on an observation made before a pause/resume.
+                    continue
                 action_payload = action.model_dump(mode="json")
                 await self._emit({"type": "model_action", "action": action_payload})
 
+                verify = observe
+                verify_ms = settle_ms = 0
+                settled_early = False
+                status: str | None = None
                 if action.action == ActionName.DONE:
-                    timings = _timings(
-                        observe,
-                        model_timing,
-                        0,
-                        0,
-                        0,
-                        perception_ms=perception.perception_ms,
-                        element_count=len(perception.elements),
-                        metrics=self.metrics.sample(),
-                    )
-                    session = self.sessions.append_step(
-                        session,
-                        step_index=step_index,
-                        action=action.action.value,
-                        thought=action.thought,
-                        confidence=action.confidence,
-                        result=action.args["summary"],
-                        ok=True,
-                        screenshot_path=str(observe.path),
-                        timings=timings,
-                        last_action=action_payload,
-                    )
-                    _log_step_metrics(
-                        session_id=session.session_id,
-                        step_index=step_index,
-                        task=task,
-                        model=model,
-                        action_payload=action_payload,
-                        ok=True,
-                        result=action.args["summary"],
-                        timings=timings,
-                    )
-                    await self._emit({"type": "timing", "step_index": step_index, **timings})
-                    session = self.sessions.mark_status(
-                        session,
-                        "done",
-                        summary=action.args["summary"],
-                        last_action=action_payload,
-                    )
-                    await self._emit({"type": "session_done", "summary": action.args["summary"]})
-                    return session
+                    if foreground is not None and foreground_window() != foreground:
+                        result = ToolResult(False, "Foreground changed before completion; re-observing.", 0, True)
+                    else:
+                        result = ToolResult(True, action.args["summary"], 0)
+                        status = "done"
+                elif action.action == ActionName.FAIL:
+                    result = ToolResult(False, action.args["reason"], 0)
+                    status = "failed"
+                else:
+                    await control.checkpoint()
+                    if revision != control.revision:
+                        continue
+                    if not dry_run and foreground is not None and foreground_window() != foreground:
+                        result = ToolResult(False, "Foreground window changed during planning. Re-observing before input.", 0, True)
+                    elif action.action == ActionName.WAIT and not dry_run:
+                        start = time.perf_counter()
+                        await control.interruptible(asyncio.sleep(action.args["ms"] / 1000))
+                        result = ToolResult(True, f"waited {action.args['ms']} ms",
+                                            int((time.perf_counter() - start) * 1000))
+                    else:
+                        # Keep the worker responsive; a started OS operation is
+                        # allowed to finish before another operation can start.
+                        if dry_run and action.action == ActionName.WAIT:
+                            result = ToolResult(True, "dry run: skipped wait", 0)
+                        else:
+                            def guarded_input() -> ToolResult:
+                                if not dry_run and foreground is not None and foreground_window() != foreground:
+                                    return ToolResult(False, "Foreground window changed before input; re-observing.", 0, True)
+                                return execute_action(action, dry_run=dry_run, screenshot=observe,
+                                                      elements=perception.elements)
+                            result = await asyncio.to_thread(guarded_input)
+                    await self._emit({"type": "tool_result", "ok": result.ok, "message": result.message,
+                                      "recoverable": result.recoverable})
+                    await control.checkpoint()
 
-                if action.action == ActionName.FAIL:
-                    reason = action.args["reason"]
-                    timings = _timings(
-                        observe,
-                        model_timing,
-                        0,
-                        0,
-                        0,
-                        perception_ms=perception.perception_ms,
-                        element_count=len(perception.elements),
-                        metrics=self.metrics.sample(),
-                    )
-                    session = self.sessions.append_step(
-                        session,
-                        step_index=step_index,
-                        action=action.action.value,
-                        thought=action.thought,
-                        confidence=action.confidence,
-                        result=reason,
-                        ok=False,
-                        screenshot_path=str(observe.path),
-                        timings=timings,
-                        last_action=action_payload,
-                    )
-                    _log_step_metrics(
-                        session_id=session.session_id,
-                        step_index=step_index,
-                        task=task,
-                        model=model,
-                        action_payload=action_payload,
-                        ok=False,
-                        result=reason,
-                        timings=timings,
-                    )
-                    await self._emit({"type": "timing", "step_index": step_index, **timings})
-                    session = self.sessions.mark_status(session, "failed", summary=reason, last_action=action_payload)
-                    await self._emit({"type": "session_failed", "reason": reason})
-                    return session
-
-                await control.checkpoint()
-                result = execute_action(action, dry_run=dry_run, screenshot=observe, elements=perception.elements)
-                await self._emit(
-                    {
-                        "type": "tool_result",
-                        "ok": result.ok,
-                        "message": result.message,
-                        "recoverable": result.recoverable,
-                    }
-                )
-
-                settle_ms = await self._settle_after_action(
-                    action=action,
-                    dry_run=dry_run,
-                    action_ok=result.ok,
-                    control=control,
-                )
-
-                verify = capture_screenshot()
-                await self._emit_screenshot(verify)
+                    if not dry_run:
+                        frame, settle_ms, settled_early = await self._observe_after_action(
+                            before=frame, action=action, action_ok=result.ok, control=control,
+                            quick=direct is not None)
+                        captured_at = time.monotonic()
+                        verify = await asyncio.to_thread(frame.save, SCREENSHOTS_DIR / "agent-current.png")
+                        if revision == control.revision:
+                            cached = (frame, verify, captured_at, revision, foreground_window())
+                        verify_ms = verify.capture_ms + verify.encode_ms
+                        await self._emit_screenshot(verify)
+                    if not result.ok and (not result.recoverable or direct is not None):
+                        status = "failed"
+                    elif result.ok and (direct is not None or dry_run):
+                        status = "done"
 
                 timings = _timings(
-                    observe,
-                    model_timing,
-                    result.execute_ms,
-                    verify.capture_ms + verify.encode_ms,
-                    settle_ms=settle_ms,
-                    perception_ms=perception.perception_ms,
-                    element_count=len(perception.elements),
-                    metrics=self.metrics.sample(),
+                    observe, model_timing, result.execute_ms, verify_ms, settle_ms,
+                    perception_ms=perception.perception_ms, element_count=len(perception.elements),
+                    metrics=await self.metrics.sample_nonblocking(),
                 )
+                if not dry_run and direct is None and action.action not in {ActionName.DONE, ActionName.FAIL, ActionName.WAIT, ActionName.SCREENSHOT}:
+                    # A repeated identical action on an unchanged screen is a
+                    # common failure mode for local vision models.
+                    signature = action.model_dump_json(include={"action", "args"})
+                    if not result.ok or visual_distance(before_thumbnail, frame.thumbnail()) < 0.05:
+                        repeated = repeated + 1 if signature == last_stall else 1
+                        last_stall = signature
+                        if repeated >= 3:
+                            status = "failed"
+                            result = ToolResult(False, "Stopped after three identical actions without visible progress. Refine the task or check the target.", result.execute_ms)
+                    else:
+                        repeated, last_stall = 0, ""
+                else:
+                    repeated, last_stall = 0, ""
+                timings.update({"observation_reused": reused, "adaptive_settle_early": settled_early,
+                                "planner_calls": model_timing.get("planner_calls", 0),
+                                "local_route": bool(model_timing.get("local_route", 0)),
+                                "image_bytes": model_timing.get("image_bytes", 0)})
+                if reused:
+                    timings["capture_ms"] = 0
+                    timings["encode_ms"] = model_timing.get("encode_ms", 0)
                 session = self.sessions.append_step(
-                    session,
-                    step_index=step_index,
-                    action=action.action.value,
-                    thought=action.thought,
-                    confidence=action.confidence,
-                    result=result.message,
-                    ok=result.ok,
-                    screenshot_path=str(verify.path),
-                    timings=timings,
-                    last_action=action_payload,
+                    session, step_index=step_index, action=action.action.value,
+                    thought=action.thought, confidence=action.confidence, result=result.message,
+                    ok=result.ok, screenshot_path=str(verify.path), timings=timings, last_action=action_payload,
                 )
-                _log_step_metrics(
-                    session_id=session.session_id,
-                    step_index=step_index,
-                    task=task,
-                    model=model,
-                    action_payload=action_payload,
-                    ok=result.ok,
-                    result=result.message,
-                    timings=timings,
-                )
+                _log_step_metrics(session_id=session.session_id, step_index=step_index, task=task,
+                                  model=model, action_payload=action_payload, ok=result.ok,
+                                  result=result.message, timings=timings)
                 await self._emit({"type": "timing", "step_index": step_index, **timings})
+                await control.checkpoint()
 
-                if not result.ok and result.recoverable:
-                    continue
-
-                if not result.ok:
-                    session = self.sessions.mark_status(
-                        session,
-                        "failed",
-                        summary=result.message,
-                        last_action=action_payload,
-                    )
-                    await self._emit({"type": "session_failed", "reason": result.message})
+                if status:
+                    summary = result.message
+                    if status == "done" and direct is not None and not dry_run:
+                        summary = f"Local command sent: {summary}."
+                    elif status == "done" and dry_run and action.action != ActionName.DONE:
+                        summary = f"Preview complete: {summary}. No input was sent."
+                    session = self.sessions.mark_status(session, status, summary=summary, last_action=action_payload)
+                    if status == "done":
+                        await self._emit({"type": "session_done", "summary": summary})
+                    else:
+                        await self._emit({"type": "session_failed", "reason": summary})
                     return session
+                step_index += 1
 
             reason = f"Reached max_steps={max_steps} without completion."
             session = self.sessions.mark_status(session, "failed", summary=reason)
@@ -287,6 +310,9 @@ class AgentRunner:
             session = self.sessions.mark_status(session, "failed", summary=reason)
             await self._emit({"type": "session_failed", "reason": reason})
             return session
+        finally:
+            if self._owns_ollama:
+                await self.ollama.close()
 
     async def _get_valid_action(
         self,
@@ -297,38 +323,36 @@ class AgentRunner:
         elements: list[Any],
         step_index: int,
     ) -> tuple[PlannerAction, dict[str, int]]:
-        planner_screenshot = create_planner_screenshot(screenshot, elements=elements)
-        response = await self.ollama.plan_action(
-            model,
-            prompt,
-            planner_screenshot.path,
-            stream_callback=self._planner_stream_callback(step_index=step_index, phase="plan"),
-        )
-        timing = {
-            "encode_ms": response.encode_ms,
-            "grid_ms": planner_screenshot.grid_ms,
-            "ollama_ms": response.ollama_ms,
-        }
+        # Shield the short file-write operation so cancellation cannot leave a
+        # late writer replacing the next turn's planner image.
+        image_task = asyncio.create_task(asyncio.to_thread(
+            create_planner_screenshot, screenshot, SCREENSHOTS_DIR / "agent-planner.png", elements, adaptive=True
+        ))
         try:
-            return parse_planner_action(response.raw), timing
-        except ValueError as first_error:
-            if self.repair_attempts < 1:
-                raise
-
-            repair_context = f"Invalid response: {response.raw}\nValidation error: {first_error}"
-            repaired = await self.ollama.plan_action(
-                model,
-                prompt,
-                planner_screenshot.path,
-                repair_context=repair_context,
-                stream_callback=self._planner_stream_callback(step_index=step_index, phase="repair"),
+            planner_screenshot = await asyncio.shield(image_task)
+        except asyncio.CancelledError:
+            await image_task
+            raise
+        timing = {"encode_ms": 0, "grid_ms": planner_screenshot.grid_ms,
+                  "ollama_ms": 0, "planner_calls": 0, "image_bytes": 0}
+        repair_context = None
+        for attempt in range(max(0, self.repair_attempts) + 1):
+            response = await self.ollama.plan_action(
+                model, prompt, planner_screenshot.path, repair_context=repair_context,
+                stream_callback=self._planner_stream_callback(step_index=step_index,
+                    phase="repair" if attempt else "plan"),
             )
-            timing = {
-                "encode_ms": response.encode_ms + repaired.encode_ms,
-                "grid_ms": planner_screenshot.grid_ms,
-                "ollama_ms": response.ollama_ms + repaired.ollama_ms,
-            }
-            return parse_planner_action(repaired.raw), timing
+            timing["encode_ms"] += response.encode_ms
+            timing["ollama_ms"] += response.ollama_ms
+            timing["planner_calls"] += 1
+            timing["image_bytes"] += planner_screenshot.path.stat().st_size
+            try:
+                return parse_planner_action(response.raw), timing
+            except ValueError as error:
+                if attempt >= self.repair_attempts:
+                    raise
+                repair_context = f"Invalid response: {response.raw[:4000]}\nValidation error: {error}"
+        raise RuntimeError("Planner produced no action")
 
     def _planner_stream_callback(self, *, step_index: int, phase: str) -> EventEmitter:
         async def emit_stream(chunk: dict[str, Any]) -> None:
@@ -364,25 +388,30 @@ class AgentRunner:
         if inspect.isawaitable(result):
             await result
 
-    async def _settle_after_action(
-        self,
-        *,
-        action: PlannerAction,
-        dry_run: bool,
-        action_ok: bool,
-        control: LoopControl,
-    ) -> int:
-        delay_ms = _settle_delay_ms(action, self.action_delay_ms, dry_run=dry_run, action_ok=action_ok)
-        if delay_ms <= 0:
-            return 0
-
+    async def _observe_after_action(
+        self, *, before: CapturedFrame, action: PlannerAction, action_ok: bool, control: LoopControl,
+        quick: bool = False,
+    ) -> tuple[CapturedFrame, int, bool]:
+        budget = _settle_delay_ms(action, self.action_delay_ms, dry_run=False, action_ok=action_ok)
+        if quick:
+            # Explicit keyboard/scroll commands report dispatch, not task-state
+            # completion, so a brief preview is enough.
+            budget = min(budget, 250)
         start = time.perf_counter()
-        remaining = delay_ms / 1000
-        while remaining > 0:
-            await asyncio.sleep(min(0.1, remaining))
+        if budget <= 0:
+            return await asyncio.to_thread(capture_frame), 0, False
+        stable = StableAfterChange(before.thumbnail())
+        deadline = start + budget / 1000
+        while True:
+            await control.interruptible(asyncio.sleep(max(0, min(0.12, deadline - time.perf_counter()))))
             await control.checkpoint()
-            remaining = (delay_ms / 1000) - (time.perf_counter() - start)
-        return int((time.perf_counter() - start) * 1000)
+            frame = await asyncio.to_thread(capture_frame)
+            await control.checkpoint()
+            elapsed = int((time.perf_counter() - start) * 1000)
+            if time.perf_counter() >= deadline:
+                return frame, max(0, elapsed - frame.capture_ms), False
+            if stable.push(frame.thumbnail()) and elapsed >= 360:
+                return frame, max(0, elapsed - frame.capture_ms), True
 
 
 def _settle_delay_ms(action: PlannerAction, default_delay_ms: int, *, dry_run: bool, action_ok: bool) -> int:

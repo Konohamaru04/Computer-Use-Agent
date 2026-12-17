@@ -27,6 +27,10 @@ export function DebugTiming({ timings, enabled, onToggle }: Props) {
               <div key={timing.step_index} className="rounded-md border border-line bg-white p-2 text-xs">
                 <div className="mb-1 font-medium">Step {timing.step_index}</div>
                 <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-ink/75">
+                  <span>{timing.local_route ? "Local shortcut" : `Model calls: ${timing.planner_calls ?? "-"}`}</span>
+                  <span>{timing.observation_reused ? "Reused frame" : "Fresh frame"}</span>
+                  <span>image {Math.round((timing.image_bytes ?? 0) / 1024)} KB</span>
+                  <span>{timing.adaptive_settle_early ? "Settled early" : "Full/no settle"}</span>
                   <span>capture {timing.capture_ms ?? 0} ms</span>
                   <span>encode {timing.encode_ms ?? 0} ms</span>
                   <span>grid {timing.grid_ms ?? 0} ms</span>

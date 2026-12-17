@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { emitTo } from "@tauri-apps/api/event";
+import { emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AlertTriangle } from "lucide-react";
 import { DebugTiming } from "./components/DebugTiming";
@@ -68,6 +68,11 @@ export default function App() {
     const client = new WorkerClient();
     clientRef.current = client;
     const unsubscribe = client.subscribe(handleWorkerEvent);
+    const unlistenControl = listen<"pause" | "resume" | "stop">("computeruse-control", ({ payload }) => {
+      if (payload === "pause" || payload === "resume" || payload === "stop") {
+        client.send({ type: payload }).catch((err) => setError(String(err)));
+      }
+    });
     broadcastWidget({ message: "Idle" });
     broadcastCursorWidget({ active: false, status: "idle", stepIndex: 0, screenshot: null });
     client.send({ type: "list_models" }).catch((err) => setError(String(err)));
@@ -75,6 +80,7 @@ export default function App() {
     return () => {
       broadcastCursorWidget({ active: false, status: "idle" });
       unsubscribe();
+      unlistenControl.then((unlisten) => unlisten()).catch(() => undefined);
       client.stop().catch(() => undefined);
     };
   }, []);
@@ -100,7 +106,11 @@ export default function App() {
     }
     if (event.type === "models") {
       setModels(event.models);
-      setSelectedModel((current) => current || event.models[0]?.name || "");
+      setSelectedModel((current) => event.models.some((model) => model.name === current) ? current : event.models[0]?.name || "");
+      return;
+    }
+    if (event.type === "model_warning") {
+      setError(event.message);
       return;
     }
     if (event.type === "history") {
@@ -135,7 +145,7 @@ export default function App() {
     }
     if (event.type === "status") {
       setStatus(event.status);
-      broadcastWidget({ status: event.status, message: event.status });
+      broadcastWidget({ status: event.status, message: event.status, reasoningStreaming: false });
       broadcastCursorWidget({
         active: isCursorWidgetActive(event.status),
         status: event.status,
@@ -177,6 +187,7 @@ export default function App() {
       return;
     }
     if (event.type === "planner_stream") {
+      if (["paused", "stopping", "cancelled"].includes(widgetStateRef.current.status)) return;
       const text = event.text.trim();
       broadcastWidget(
         {
@@ -224,7 +235,8 @@ export default function App() {
     }
     if (event.type === "tool_result") {
       broadcastWidget({
-        status: event.ok ? "running" : "failed",
+        status: ["paused", "stopping"].includes(widgetStateRef.current.status)
+          ? widgetStateRef.current.status : "running",
         stepIndex: currentStepRef.current,
         maxSteps: maxStepsRef.current,
         message: event.message,
@@ -358,7 +370,7 @@ export default function App() {
     send({ type: "stop" });
   }
 
-  const canRun = task.trim().length > 0 && selectedModel.length > 0;
+  const canRun = task.trim().length > 0 && Number.isInteger(maxSteps) && maxSteps >= 1 && maxSteps <= 200;
 
   return (
     <main className="grid h-screen grid-cols-[340px_minmax(420px,1fr)_360px] gap-4 bg-[#ece9de] p-4 text-ink">

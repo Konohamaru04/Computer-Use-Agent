@@ -69,12 +69,14 @@ def run(
 
     async def _run() -> None:
         from computeruse.agent.loop import AgentRunner
+        from computeruse.agent.instant import is_browser, resolve_local_action
+        from computeruse.tools.window import foreground_window
         from computeruse.agent.ollama_client import OllamaClient
 
         client = OllamaClient()
         selected_model = model
         try:
-            if not selected_model:
+            if not selected_model and resolve_local_action(task, browser=is_browser(foreground_window())) is None:
                 models = await client.list_models()
                 if not models:
                     raise typer.BadParameter("Ollama returned no installed models.")
@@ -98,7 +100,7 @@ def run(
                     console.print(f"\n[bold]step {event.get('step_index')}[/bold]")
 
             runner = AgentRunner(ollama=client, emit=emit)
-            await runner.run_task(task=task, model=selected_model, dry_run=dry_run, max_steps=max_steps)
+            await runner.run_task(task=task, model=selected_model or "", dry_run=dry_run, max_steps=max_steps)
         finally:
             await client.close()
 

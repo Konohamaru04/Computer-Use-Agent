@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+import sys
 from importlib import import_module
 from dataclasses import dataclass
 from typing import Any, cast
@@ -60,6 +61,17 @@ class PerceptionResult:
 
 def collect_screen_elements(screenshot: ScreenshotResult) -> PerceptionResult:
     start = time.perf_counter()
+    # UIA COM calls now run off the asyncio thread. Each calling thread needs
+    # its own apartment initialization (balanced even on a collection error).
+    ole32: Any = None
+    initialized = False
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ole32 = ctypes.windll.ole32
+            initialized = ole32.CoInitializeEx(None, 0) in (0, 1)
+        except Exception:
+            pass
     try:
         elements, hidden_count, error_count = _collect_uia_elements(screenshot)
         suffix = f", filtered {hidden_count} occluded elements" if hidden_count else ""
@@ -72,6 +84,9 @@ def collect_screen_elements(screenshot: ScreenshotResult) -> PerceptionResult:
     except Exception as exc:
         elements = []
         message = f"UIA failed: {exc}"
+    finally:
+        if initialized and ole32 is not None:
+            ole32.CoUninitialize()
 
     return PerceptionResult(
         elements=elements[:MAX_SCREEN_ELEMENTS],
@@ -105,13 +120,20 @@ def _collect_uia_elements(screenshot: ScreenshotResult) -> tuple[list[ScreenElem
         include_descendants = root_handle == foreground_root or _is_shell_surface(root_handle)
         if not include_descendants:
             continue
-        for role in UIA_QUERY_ROLES:
-            try:
-                descendants = cast(list[Any], window.descendants(control_type=role))
-                wrappers.extend(descendants[:MAX_UIA_WRAPPERS_PER_ROLE])
-            except Exception:
-                error_count += 1
+        # Query the UIA subtree once rather than re-enumerating it for each role.
+        try:
+            descendants = cast(list[Any], window.descendants())
+        except Exception:
+            error_count += 1
             continue
+        role_counts: dict[str, int] = {}
+        roles = set(UIA_QUERY_ROLES)
+        for descendant in descendants:
+            role = _role(descendant)
+            count = role_counts.get(role, 0)
+            if role in roles and count < MAX_UIA_WRAPPERS_PER_ROLE:
+                wrappers.append(descendant)
+                role_counts[role] = count + 1
 
     elements: list[ScreenElement] = []
     seen: set[tuple[int, int, int, int, str, str]] = set()
@@ -152,6 +174,11 @@ def _collect_uia_elements(screenshot: ScreenshotResult) -> tuple[list[ScreenElem
 
 
 def _wrapper_to_element(wrapper: Any, screenshot: ScreenshotResult) -> ScreenElement | None:
+    try:
+        if not wrapper.is_enabled() or not wrapper.is_visible():
+            return None
+    except Exception:
+        pass
     rect = wrapper.rectangle()
     left = int(rect.left)
     top = int(rect.top)

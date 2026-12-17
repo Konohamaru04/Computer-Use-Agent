@@ -3,6 +3,7 @@ export type RunStatus =
   | "starting"
   | "running"
   | "paused"
+  | "stopping"
   | "done"
   | "failed"
   | "cancelled";
@@ -70,6 +71,11 @@ export interface HistorySessionDetail extends HistorySessionSummary {
 export interface TimingEvent {
   type: "timing";
   step_index: number;
+  planner_calls?: number;
+  local_route?: boolean;
+  observation_reused?: boolean;
+  adaptive_settle_early?: boolean;
+  image_bytes?: number;
   capture_ms?: number;
   encode_ms?: number;
   ollama_ms?: number;
@@ -134,6 +140,7 @@ export type WorkerCommand =
 export type WorkerEvent =
   | { type: "ready" }
   | { type: "models"; models: ModelInfo[] }
+  | { type: "model_warning"; message: string }
   | { type: "session_started"; session_id: string }
   | ScreenshotEvent
   | { type: "step_started"; step_index: number }
