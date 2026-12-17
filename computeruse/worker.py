@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+
+import httpx
 import json
 import os
 import platform
@@ -9,6 +11,7 @@ from typing import Any
 
 from computeruse.agent.loop import AgentRunner, LoopControl
 from computeruse.agent.providers import create_planner, PlannerClient
+from computeruse.agent.provider_errors import PlannerProviderError, describe_http_error
 from computeruse.agent.session import SessionManager
 from computeruse.config import DEFAULT_MAX_STEPS, SCREENSHOTS_DIR, ensure_runtime_dirs
 from computeruse.voice import MAX_SECONDS, VoiceRecorder, transcribe, voice_setup
@@ -275,7 +278,9 @@ class Worker:
             await self.emit({"type": "models", "provider": provider, "models": [model.as_dict() for model in models]})
         except Exception as exc:
             await self.emit({"type": "models", "provider": provider, "models": []})
-            message = str(exc) if isinstance(exc, ValueError) else "Provider unavailable. Check its URL, credentials and service."
+            message = (str(exc) if isinstance(exc, (ValueError, PlannerProviderError)) else
+                       describe_http_error(exc) if isinstance(exc, httpx.HTTPError) else
+                       "Provider unavailable. Check its URL, credentials and service.")
             await self.emit({"type": "model_warning", "provider": provider, "message": message})
 
     async def emit_history(self, *, limit: int = 50) -> None:

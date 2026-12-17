@@ -463,3 +463,24 @@ python -m scripts.benchmark_efficiency --runs 20
 The simulated suite measures task outcomes, unwanted simulated input, calls,
 image bytes and latency. For real desktop testing and a fair competitor comparison,
 see [the benchmark protocol and browser fixture](benchmarks/README.md).
+
+#### Ollama Cloud models
+
+Cloud model tags such as `deepseek-v4.1-flash:cloud` and `model:123b-cloud`
+are selected explicitly in the model field. Although the app connects to the
+local Ollama server, inference runs in Ollama Cloud and sends the task and
+screenshots to that service. Sign in to Ollama if required (`ollama signin`).
+
+Ollama Cloud does not currently support the structured-output request option
+(see [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)).
+ComputerUse omits that option for cloud-tagged models and prompts for JSON; it
+still validates each action and rejects or repairs malformed responses.
+Local Ollama models continue to use JSON mode. The UI does not automatically
+select cloud-tagged Ollama models.
+
+If a planner request fails, the app reports the HTTP status where available
+and gives targeted troubleshooting guidance (authentication, rate limits,
+model/vision compatibility, memory, or service outages). It does not display
+raw provider error bodies that might contain sensitive data. For further
+diagnosis, inspect Ollama's own logs locally. A listed vision capability is
+not a guarantee of a working image input on every deployed model.

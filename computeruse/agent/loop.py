@@ -15,6 +15,7 @@ from httpx import HTTPError
 from computeruse.agent.metrics import MetricsSampler, append_debug_timing_log
 from computeruse.agent.ollama_client import OllamaClient
 from computeruse.agent.providers import PlannerClient
+from computeruse.agent.provider_errors import PlannerProviderError, describe_http_error
 from computeruse.agent.instant import resolve_semantic_action, is_semantic_command, is_browser, resolve_local_action
 from computeruse.agent.perception import PerceptionResult, collect_screen_elements
 from computeruse.agent.settling import StableAfterChange, visual_distance
@@ -394,8 +395,8 @@ class AgentRunner:
             session = self.sessions.mark_status(session, "cancelled", summary="Cancelled by user.")
             await self._emit({"type": "session_cancelled", "reason": "Cancelled by user."})
             return session
-        except HTTPError as exc:
-            reason = f"Planner request failed: {type(exc).__name__}. Check the provider connection and model."
+        except (PlannerProviderError, HTTPError) as exc:
+            reason = str(exc) if isinstance(exc, PlannerProviderError) else describe_http_error(exc)
             session = self.sessions.mark_status(session, "failed", summary=reason)
             await self._emit({"type": "session_failed", "reason": reason})
             return session

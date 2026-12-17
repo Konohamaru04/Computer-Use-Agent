@@ -31,8 +31,9 @@ def models(provider: str = typer.Option("ollama", "--provider")) -> None:
         table.add_column("Model")
         table.add_column("Vision", justify="center")
         table.add_column("Size", justify="right")
+        table.add_column("Execution")
         for model in model_list:
-            table.add_row(model.name, "yes" if model.vision else "no", str(model.size or ""))
+            table.add_row(model.name, "yes" if model.vision else "unknown", str(model.size or ""), "Cloud" if provider == "ollama" and model.as_dict()["cloud"] else "Provider")
         console.print(table)
 
     asyncio.run(_run())
@@ -72,6 +73,7 @@ def run(
 
     async def _run() -> None:
         from computeruse.agent.loop import AgentRunner
+        from computeruse.agent.model_selector import is_cloud_model
         from computeruse.agent.instant import is_browser, resolve_local_action, is_semantic_command
         from computeruse.tools.window import foreground_window
         from computeruse.agent.providers import create_planner
@@ -83,7 +85,10 @@ def run(
                 models = await client.list_models()
                 if not models:
                     raise typer.BadParameter("Provider returned no models.")
-                selected_model = models[0].name
+                candidates = [candidate for candidate in models if provider != "ollama" or not is_cloud_model(candidate.name)]
+                if not candidates:
+                    raise typer.BadParameter("Only Ollama cloud models found. Select one explicitly with --model; screenshots may be sent to the cloud.")
+                selected_model = candidates[0].name
                 console.print(f"Using model: [bold]{selected_model}[/bold]")
 
             async def emit(event: dict[str, Any]) -> None:

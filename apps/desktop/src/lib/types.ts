@@ -11,6 +11,7 @@ export type RunStatus =
 export interface ModelInfo {
   name: string;
   vision: boolean;
+  cloud?: boolean;
   size?: number | null;
   modified_at?: string | null;
 }

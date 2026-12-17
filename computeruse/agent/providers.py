@@ -14,6 +14,7 @@ import httpx
 from computeruse.agent.model_selector import ModelInfo, rank_models
 from computeruse.agent.ollama_client import OllamaClient, PlannerResponse, PlannerStreamCallback, encode_png_base64, _maybe_await, _display_reasoning
 from computeruse.agent.prompts import PLANNER_SYSTEM_PROMPT
+from computeruse.agent.provider_errors import check_provider_status, provider_error
 
 
 class PlannerClient(Protocol):
@@ -44,7 +45,7 @@ class OpenAICompatibleClient:
 
     async def list_models(self) -> list[ModelInfo]:
         response = await self._client.get(f"{self.base_url}/models", timeout=5)
-        response.raise_for_status()
+        await check_provider_status(response, "OpenAI-compatible", "model listing")
         return rank_models([{"name": model["id"]} for model in response.json().get("data", [])
                             if isinstance(model, dict) and isinstance(model.get("id"), str)])
 
@@ -69,7 +70,7 @@ class OpenAICompatibleClient:
         finished = False
         last_emit = 0.0
         async with self._client.stream("POST", f"{self.base_url}/chat/completions", json=payload) as response:
-            response.raise_for_status()
+            await check_provider_status(response, "OpenAI-compatible", "planner request")
             async for line in response.aiter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -79,7 +80,7 @@ class OpenAICompatibleClient:
                     break
                 item = json.loads(data)
                 if item.get("error"):
-                    raise RuntimeError("OpenAI-compatible provider returned a stream error.")
+                    raise provider_error("OpenAI-compatible", "planner request", None, item)
                 choices = item.get("choices") or []
                 if not choices:
                     continue

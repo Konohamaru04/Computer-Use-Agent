@@ -15,8 +15,9 @@ from urllib.parse import urlsplit
 import httpx
 from PIL import Image
 
-from computeruse.agent.model_selector import ModelInfo, rank_models
+from computeruse.agent.model_selector import ModelInfo, rank_models, is_cloud_model
 from computeruse.agent.prompts import PLANNER_SYSTEM_PROMPT
+from computeruse.agent.provider_errors import check_provider_status, provider_error
 from computeruse.config import OLLAMA_BASE_URL
 
 
@@ -31,18 +32,18 @@ PlannerStreamCallback = Callable[[dict[str, Any]], Awaitable[None] | None]
 
 
 class OllamaClient:
-    def __init__(self, base_url: str = OLLAMA_BASE_URL, timeout_s: float = 180.0) -> None:
+    def __init__(self, base_url: str = OLLAMA_BASE_URL, timeout_s: float = 180.0, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.base_url = base_url.rstrip("/")
         # Local requests should not be routed through system HTTP/SOCKS proxies.
         loopback = urlsplit(self.base_url).hostname in {"localhost", "127.0.0.1", "::1"}
-        self._client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_s), trust_env=not loopback)
+        self._client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_s), trust_env=not loopback, transport=transport)
 
     async def close(self) -> None:
         await self._client.aclose()
 
     async def list_models(self) -> list[ModelInfo]:
         response = await self._client.get(f"{self.base_url}/api/tags", timeout=5.0)
-        response.raise_for_status()
+        await check_provider_status(response, "Ollama", "model listing")
         data = response.json()
         return rank_models(data.get("models", []))
 
@@ -66,10 +67,16 @@ class OllamaClient:
                 f"Repair it by returning only one valid JSON action.\n{repair_context}"
             )
 
+        cloud = is_cloud_model(model)
+        provider = "Ollama Cloud" if cloud else "Ollama"
+        # Ollama Cloud does not support structured output mode. Keep the prompt
+        # requirement and the same action parser/validation instead.
+        if cloud:
+            content += "\nReturn exactly one valid JSON action object, with no extra prose or markdown."
         payload: dict[str, Any] = {
             "model": model,
             "stream": True,
-            "format": "json",
+            **({} if cloud else {"format": "json"}),
             "options": {"temperature": 0},
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -84,7 +91,7 @@ class OllamaClient:
         finished = False
 
         async with self._client.stream("POST", f"{self.base_url}/api/chat", json=payload) as response:
-            response.raise_for_status()
+            await check_provider_status(response, provider, "planner request")
             async for line in response.aiter_lines():
                 if not line:
                     continue
@@ -97,7 +104,7 @@ class OllamaClient:
                 data = cast(dict[str, Any], decoded)
 
                 if data.get("error"):
-                    raise RuntimeError(f"Ollama stream error: {data['error']}")
+                    raise provider_error(provider, "planner request", None, data)
                 content_delta = _extract_content_delta(data)
                 reasoning_delta = _extract_reasoning_delta(data)
                 if content_delta:

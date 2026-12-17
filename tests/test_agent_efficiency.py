@@ -156,6 +156,16 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.recent_steps[0].timings["image_bytes"], 0)
         self.assertIsNotNone(self.ollama.plan_action.call_args_list[1].args[2])
 
+    async def test_provider_rejection_does_not_send_input(self):
+        from computeruse.agent.provider_errors import PlannerProviderError
+        self.ollama.plan_action.side_effect = PlannerProviderError(
+            "Ollama Cloud planner request failed (HTTP 401): Sign in to Ollama.")
+        result = await self.runner.run_task(task="Open Settings", model="deepseek-v4.1-flash:cloud")
+        self.assertEqual(result.status, "failed")
+        self.assertIn("HTTP 401", result.last_observation_summary)
+        self.execute.assert_not_called()
+        self.ollama.plan_action.assert_awaited_once()
+
     async def test_reuses_verified_frame(self):
         self.ollama.plan_action.side_effect = [response("press", key="tab"), response("done", summary="Done")]
         result = await self.runner.run_task(task="select field", model="model")

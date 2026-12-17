@@ -17,6 +17,8 @@ VISION_MODEL_HINTS = (
     "qwen3-vl",
     "gemma3",
     "gemma-3",
+    "llama3.2-vision",
+    "deepseek-v4.1-flash",
 )
 
 
@@ -33,11 +35,20 @@ class ModelInfo:
             "vision": self.vision,
             "size": self.size,
             "modified_at": self.modified_at,
+            "cloud": is_cloud_model(self.name),
         }
+
+
+def is_cloud_model(name: str) -> bool:
+    """Ollama cloud model tags; selecting a cloud model sends data remotely."""
+    tag = name.strip().casefold().rsplit(":", 1)[-1]
+    return tag == "cloud" or tag.endswith("-cloud")
 
 
 def is_known_vision_model(name: str) -> bool:
     normalized = name.lower().replace("_", "-")
+    if normalized.startswith(("gemma3:1b", "gemma-3:1b")):
+        return False
     return any(hint in normalized for hint in VISION_MODEL_HINTS)
 
 
@@ -57,4 +68,4 @@ def rank_models(models: list[dict[str, Any]]) -> list[ModelInfo]:
                 modified_at=modified_raw if isinstance(modified_raw, str) else None,
             )
         )
-    return sorted(ranked, key=lambda item: (not item.vision, item.name.lower()))
+    return sorted(ranked, key=lambda item: (not item.vision, is_cloud_model(item.name), item.name.lower()))

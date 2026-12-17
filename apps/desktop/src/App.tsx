@@ -138,7 +138,7 @@ ${event.text}` : event.text);
     if (event.type === "models") {
       if (event.provider !== providerRef.current) return;
       setModels(event.models);
-      setSelectedModel((current) => current || event.models[0]?.name || "");
+      setSelectedModel((current) => current || event.models.find(model => event.provider !== "ollama" || !model.cloud)?.name || "");
       return;
     }
     if (event.type === "model_warning") {
