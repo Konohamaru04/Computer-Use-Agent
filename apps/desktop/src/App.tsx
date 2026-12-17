@@ -14,6 +14,7 @@ import type {
   HistorySessionDetail,
   HistorySessionSummary,
   ModelInfo,
+  PlannerProvider,
   PlannerAction,
   RunStatus,
   ScreenshotEvent,
@@ -50,6 +51,9 @@ export default function App() {
   });
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [selectedModel, setSelectedModel] = useState("");
+  const [provider, setProvider] = useState<PlannerProvider>("ollama");
+  const providerRef = useRef<PlannerProvider>("ollama");
+  const [decisionModel, setDecisionModel] = useState("");
   const [task, setTask] = useState("");
   const [dryRun, setDryRun] = useState(false);
   const [windowOnly, setWindowOnly] = useState(false);
@@ -114,11 +118,13 @@ export default function App() {
       return;
     }
     if (event.type === "models") {
+      if (event.provider !== providerRef.current) return;
       setModels(event.models);
-      setSelectedModel((current) => event.models.some((model) => model.name === current) ? current : event.models[0]?.name || "");
+      setSelectedModel((current) => current || event.models[0]?.name || "");
       return;
     }
     if (event.type === "model_warning") {
+      if (event.provider !== providerRef.current) return;
       setError(event.message);
       return;
     }
@@ -380,6 +386,8 @@ export default function App() {
       type: "start_task",
       task,
       model: selectedModel,
+      provider,
+      decision_model: decisionModel,
       dry_run: dryRun,
       max_steps: maxSteps,
       window_only: windowOnly,
@@ -397,7 +405,7 @@ export default function App() {
 
   return (
     <main className="grid h-screen grid-cols-[340px_minmax(420px,1fr)_360px] gap-4 bg-[#ece9de] p-4 text-ink">
-      <aside className="flex min-h-0 flex-col gap-4">
+      <aside className="flex min-h-0 flex-col gap-4 overflow-y-auto">
         <TaskRunner
           task={task}
           setTask={setTask}
@@ -421,7 +429,19 @@ export default function App() {
           models={models}
           selectedModel={selectedModel}
           onChange={setSelectedModel}
-          onRefresh={() => send({ type: "list_models" })}
+          provider={provider}
+          onProviderChange={(next) => {
+            providerRef.current = next;
+            setProvider(next);
+            setSelectedModel("");
+            setDecisionModel("");
+            setModels([]);
+            setError("");
+            send({ type: "list_models", provider: next });
+          }}
+          decisionModel={decisionModel}
+          onDecisionModel={setDecisionModel}
+          onRefresh={() => send({ type: "list_models", provider })}
         />
         <DebugTiming timings={timings} enabled={debugTiming} onToggle={setDebugTiming} />
       </aside>

@@ -50,12 +50,13 @@ class OllamaClient:
         self,
         model: str,
         user_prompt: str,
-        screenshot_path: Path,
+        screenshot_path: Path | None,
         repair_context: str | None = None,
         stream_callback: PlannerStreamCallback | None = None,
+        system_prompt: str = PLANNER_SYSTEM_PROMPT,
     ) -> PlannerResponse:
         encode_start = time.perf_counter()
-        image_b64 = await asyncio.to_thread(encode_png_base64, screenshot_path)
+        image_b64 = await asyncio.to_thread(encode_png_base64, screenshot_path) if screenshot_path is not None else None
         encode_ms = int((time.perf_counter() - encode_start) * 1000)
 
         content = user_prompt
@@ -71,8 +72,8 @@ class OllamaClient:
             "format": "json",
             "options": {"temperature": 0},
             "messages": [
-                {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
-                {"role": "user", "content": content, "images": [image_b64]},
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": content, **({"images": [image_b64]} if image_b64 else {})},
             ],
         }
 

@@ -136,6 +136,26 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.perception.assert_not_called()
         self.execute.assert_called_once()
 
+    async def test_exact_native_label_bypasses_model(self):
+        self.perception.return_value = PerceptionResult([
+            ScreenElement("E1", "uia", "Button", "Save", 0, 0, 30, 20, 15, 10, (1,), 123, 456)], 1)
+        result = await self.runner.run_task(task='click "Save"', model="")
+        self.assertEqual(result.status, "done")
+        self.ollama.plan_action.assert_not_called()
+        self.execute.assert_called_once()
+
+    async def test_text_navigation_and_vision_verification(self):
+        self.perception.return_value = PerceptionResult([
+            ScreenElement("E1", "uia", "TabItem", "Settings", 0, 0, 30, 20, 15, 10, (1,), 123, 456)], 1)
+        self.ollama.plan_action.side_effect = [
+            PlannerResponse('{"action":"click_element","args":{"element_id":"E1"},"confidence":0.99}', 0, 1),
+            response("done", summary="Verified")]
+        result = await self.runner.run_task(task="open Settings tab", model="vision", decision_model="text")
+        self.assertEqual(result.status, "done")
+        self.assertIsNone(self.ollama.plan_action.call_args_list[0].args[2])
+        self.assertEqual(result.recent_steps[0].timings["image_bytes"], 0)
+        self.assertIsNotNone(self.ollama.plan_action.call_args_list[1].args[2])
+
     async def test_reuses_verified_frame(self):
         self.ollama.plan_action.side_effect = [response("press", key="tab"), response("done", summary="Done")]
         result = await self.runner.run_task(task="select field", model="model")

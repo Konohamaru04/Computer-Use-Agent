@@ -6,7 +6,7 @@ import sys
 from typing import Any
 
 from computeruse.agent.loop import AgentRunner, LoopControl
-from computeruse.agent.ollama_client import OllamaClient
+from computeruse.agent.providers import create_planner, PlannerClient
 from computeruse.agent.session import SessionManager
 from computeruse.config import DEFAULT_MAX_STEPS, ensure_runtime_dirs
 from computeruse.tools.screenshot import capture_screenshot
@@ -18,7 +18,7 @@ TERMINAL_HISTORY_EVENTS = {"session_started", "session_done", "session_failed", 
 class Worker:
     def __init__(self) -> None:
         ensure_runtime_dirs()
-        self.ollama = OllamaClient()
+        self.planners: dict[str, PlannerClient] = {}
         self.sessions = SessionManager()
         self.control: LoopControl | None = None
         self.current_task: asyncio.Task[Any] | None = None
@@ -35,7 +35,8 @@ class Worker:
                 if self.models_task:
                     self.models_task.cancel()
                     await asyncio.gather(self.models_task, return_exceptions=True)
-                await self.ollama.close()
+                for planner in self.planners.values():
+                    await planner.close()
                 return
 
             try:
@@ -53,8 +54,10 @@ class Worker:
         command_type = command.get("type")
 
         if command_type == "list_models":
-            if self.models_task is None or self.models_task.done():
-                self.models_task = asyncio.create_task(self.emit_models())
+            if self.models_task and not self.models_task.done():
+                self.models_task.cancel()
+                await asyncio.gather(self.models_task, return_exceptions=True)
+            self.models_task = asyncio.create_task(self.emit_models(str(command.get("provider") or "ollama")))
             return
 
         if command_type == "take_screenshot":
@@ -138,8 +141,13 @@ class Worker:
             await self.emit({"type": "session_failed", "reason": "Max steps must be between 1 and 200."})
             return
 
+        try:
+            planner = self.planner(str(command.get("provider") or "ollama"))
+        except ValueError as exc:
+            await self.emit({"type": "session_failed", "reason": str(exc)})
+            return
         self.control = LoopControl()
-        runner = AgentRunner(ollama=self.ollama, sessions=self.sessions, emit=self.emit)
+        runner = AgentRunner(ollama=planner, sessions=self.sessions, emit=self.emit)
         self.current_task = asyncio.create_task(
             runner.run_task(
                 task=task,
@@ -149,16 +157,23 @@ class Worker:
                 control=self.control,
                 window_only=command.get("window_only") is True,
                 confirm_actions=command.get("confirm_actions") is True,
+                decision_model=str(command.get("decision_model") or "").strip(),
             )
         )
 
-    async def emit_models(self) -> None:
+    def planner(self, provider: str) -> PlannerClient:
+        if provider not in self.planners:
+            self.planners[provider] = create_planner(provider)
+        return self.planners[provider]
+
+    async def emit_models(self, provider: str) -> None:
         try:
-            models = await self.ollama.list_models()
-            await self.emit({"type": "models", "models": [model.as_dict() for model in models]})
+            models = await self.planner(provider).list_models()
+            await self.emit({"type": "models", "provider": provider, "models": [model.as_dict() for model in models]})
         except Exception as exc:
-            await self.emit({"type": "models", "models": []})
-            await self.emit({"type": "model_warning", "message": f"Ollama unavailable: {exc}"})
+            await self.emit({"type": "models", "provider": provider, "models": []})
+            message = str(exc) if isinstance(exc, ValueError) else "Provider unavailable. Check its URL, credentials and service."
+            await self.emit({"type": "model_warning", "provider": provider, "message": message})
 
     async def emit_history(self, *, limit: int = 50) -> None:
         sessions = self.sessions.list_history(limit=limit)

@@ -15,19 +15,19 @@ console = Console()
 
 
 @app.command("models")
-def models() -> None:
+def models(provider: str = typer.Option("ollama", "--provider")) -> None:
     """List installed Ollama models, with known vision models first."""
 
     async def _run() -> None:
-        from computeruse.agent.ollama_client import OllamaClient
+        from computeruse.agent.providers import create_planner
 
-        client = OllamaClient()
+        client = create_planner(provider)
         try:
             model_list = await client.list_models()
         finally:
             await client.close()
 
-        table = Table(title="Ollama models")
+        table = Table(title=f"{provider} models")
         table.add_column("Model")
         table.add_column("Vision", justify="center")
         table.add_column("Size", justify="right")
@@ -60,7 +60,9 @@ def mcp() -> None:
 @app.command("run")
 def run(
     task: str = typer.Argument(..., help="Natural-language computer task to run."),
-    model: str | None = typer.Option(None, "--model", "-m", help="Ollama model to use."),
+    model: str | None = typer.Option(None, "--model", "-m", help="Vision model to use."),
+    provider: str = typer.Option("ollama", "--provider"),
+    decision_model: str = typer.Option("", "--decision-model", help="Optional text-only tab-navigation model."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Validate actions but do not execute mouse/keyboard."),
     window_only: bool = typer.Option(False, "--window-only", help="Crop to and lock the initial foreground window."),
     max_steps: int = typer.Option(DEFAULT_MAX_STEPS, "--max-steps", help="Maximum agent steps."),
@@ -70,17 +72,17 @@ def run(
 
     async def _run() -> None:
         from computeruse.agent.loop import AgentRunner
-        from computeruse.agent.instant import is_browser, resolve_local_action
+        from computeruse.agent.instant import is_browser, resolve_local_action, is_semantic_command
         from computeruse.tools.window import foreground_window
-        from computeruse.agent.ollama_client import OllamaClient
+        from computeruse.agent.providers import create_planner
 
-        client = OllamaClient()
+        client = create_planner(provider)
         selected_model = model
         try:
-            if not selected_model and resolve_local_action(task, browser=is_browser(foreground_window())) is None:
+            if not selected_model and not is_semantic_command(task) and resolve_local_action(task, browser=is_browser(foreground_window())) is None:
                 models = await client.list_models()
                 if not models:
-                    raise typer.BadParameter("Ollama returned no installed models.")
+                    raise typer.BadParameter("Provider returned no models.")
                 selected_model = models[0].name
                 console.print(f"Using model: [bold]{selected_model}[/bold]")
 
@@ -101,7 +103,7 @@ def run(
                     console.print(f"\n[bold]step {event.get('step_index')}[/bold]")
 
             runner = AgentRunner(ollama=client, emit=emit)
-            await runner.run_task(task=task, model=selected_model or "", dry_run=dry_run, max_steps=max_steps, window_only=window_only)
+            await runner.run_task(task=task, model=selected_model or "", dry_run=dry_run, max_steps=max_steps, window_only=window_only, decision_model=decision_model)
         finally:
             await client.close()
 

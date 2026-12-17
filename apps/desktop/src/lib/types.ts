@@ -121,12 +121,16 @@ export interface PlannerStreamEvent {
   done: boolean;
 }
 
+export type PlannerProvider = "ollama" | "openai-compatible";
+
 export type WorkerCommand =
-  | { type: "list_models" }
+  | { type: "list_models"; provider?: PlannerProvider }
   | {
       type: "start_task";
       task: string;
       model: string;
+      provider?: PlannerProvider;
+      decision_model?: string;
       dry_run: boolean;
       max_steps: number;
       window_only?: boolean;
@@ -142,8 +146,8 @@ export type WorkerCommand =
 
 export type WorkerEvent =
   | { type: "ready" }
-  | { type: "models"; models: ModelInfo[] }
-  | { type: "model_warning"; message: string }
+  | { type: "models"; provider: PlannerProvider; models: ModelInfo[] }
+  | { type: "model_warning"; provider: PlannerProvider; message: string }
   | { type: "session_started"; session_id: string }
   | ScreenshotEvent
   | { type: "step_started"; step_index: number }

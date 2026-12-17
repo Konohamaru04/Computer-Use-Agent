@@ -417,3 +417,19 @@ python -m pip install -e .
 ## Status
 
 ComputerUse is an MVP local automation tool. Treat real desktop control as powerful and potentially disruptive: start with dry runs, keep tasks specific, and verify the screen after each action.
+
+### Planner providers and exact commands
+
+Ollama remains the default. Use `computeruse models --provider openai-compatible` and
+`computeruse run "Open Settings" --provider openai-compatible --model MODEL_ID`
+(or choose the provider and enter a model ID in the desktop app). Configure the worker's environment:
+
+- `COMPUTERUSE_OPENAI_BASE_URL`: defaults to `http://127.0.0.1:1234/v1` (local compatible server).
+- `COMPUTERUSE_OPENAI_API_KEY`: optional API key, never stored by the desktop UI.
+- `COMPUTERUSE_ALLOW_REMOTE=1`: explicit opt-in for non-loopback HTTPS endpoints. **A remote planner receives your task, UI labels and screenshots.** Restart the worker after changing its environment.
+
+Use a vision-capable model for ordinary tasks. Model-name vision hints are not a capability guarantee.
+`click "Save"` resolves a unique native UI label without model inference;
+missing or ambiguous labels stop rather than guess. An optional `--decision-model MODEL_ID`
+or desktop text decision model can route a strictly named tab-navigation request without sending an image,
+then the normal vision loop verifies progress. All other tasks use vision; this option is off by default.

@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from computeruse.schemas.actions import ActionName, PlannerAction
+from computeruse.schemas.elements import ScreenElement
 
 _BROWSER_KEYS = {
     "new tab": ["ctrl", "t"],
@@ -36,3 +37,21 @@ def resolve_local_action(task: str, *, browser: bool = False) -> PlannerAction |
 
 def is_browser(window: tuple[int, str] | None) -> bool:
     return window is not None and window[1].casefold() in _BROWSERS
+
+
+def is_semantic_command(task: str) -> bool:
+    return bool(re.fullmatch(r'click "[^"\n]{1,200}"', task.strip(), re.IGNORECASE))
+
+
+def resolve_semantic_action(task: str, elements: list[ScreenElement]) -> PlannerAction | None:
+    match = re.fullmatch(r'click "([^"\n]{1,200})"', task.strip(), re.IGNORECASE)
+    if not match:
+        return None
+    matches = [e for e in elements if e.name.strip().casefold() == match[1].strip().casefold()]
+    if len(matches) != 1:
+        return None
+    element = matches[0]
+    if element.source != "uia" or not element.runtime_id or not element.root_hwnd or not element.process_id:
+        return None
+    return PlannerAction(action=ActionName.CLICK_ELEMENT, args={"element_id": element.id},
+                         thought="Unique exact UI label (local).", confidence=1)
